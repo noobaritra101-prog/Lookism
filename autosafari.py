@@ -47,7 +47,7 @@ user_clients = {}
 user_configs = {}
 scheduler_settings = {
     'active': False,
-    'start_time': "08:00 AM",
+    'start_time': "10:00 AM",
     'last_reset': None
 }
 
@@ -139,7 +139,6 @@ async def send_notification(user_id, message, file_path=None):
     # 2. IF ALERTS ON -> ALSO SEND TO GROUP
     if config.get('notification_status') == 1:
         group_id = config.get('group_id')
-        # Ensure group exists and is not the same as the user ID (to avoid duplicate DM)
         if group_id and group_id != 0 and group_id != user_id:
             try:
                 if file_path:
@@ -220,14 +219,12 @@ async def send_hunt_loop(client, chat_id, user_id):
             await client.send_message(chat_id, "/hunt")
             logger.info(f"[LOOP] Sent /hunt for {user_id}")
             
-            # Check for response for roughly 2 seconds
             for _ in range(20): 
                 await asyncio.sleep(0.1)
                 config = user_configs.get(user_id)
                 if not config or not config.get('hunting'): return
                 if config.get('mode') == 'ENGAGED': break 
             
-            # Fixed 2.0 Second Interval
             await asyncio.sleep(2.0)
 
         except Exception as e:
@@ -253,7 +250,6 @@ async def run_userbot(user_id, session_str):
         text_lower = text.lower()
         msg_id = event.message.id
         
-        # --- EXIT CONDITIONS ---
         if "already played the safari game today" in text_lower:
             config['hunting'] = False
             config['mode'] = 'STOPPED'
@@ -275,7 +271,6 @@ async def run_userbot(user_id, session_str):
             await send_notification(user_id, "[!] **Safari Session Finished!**")
             return
         
-        # --- AUTO-START CONDITION ---
         if "already in the" in text_lower and "safari zone" in text_lower:
             if config.get('mode') == 'SAFARI_INIT' or not config.get('hunting'):
                 logger.info(f"[INIT] 'Already in Safari' detected for {user_id}. Auto-starting.")
@@ -287,13 +282,11 @@ async def run_userbot(user_id, session_str):
 
         if not config.get('hunting') and config.get('mode') != 'ENGAGED': return
 
-        # --- SHINY INDICATOR (INFO ONLY) ---
         if "✨ shiny found" in text_lower:
              update_stat(user_id, 'total_shiny')
              logger.info(f"[SHINY] Shiny indicator found for {user_id}!")
              await send_notification(user_id, "★ **SHINY DETECTED!**\nAuto-catching process continues...")
 
-        # --- CATCH LOGIC ---
         if "caught a wild" in text_lower:
             match = re.search(r"caught\s+a\s+wild\s+(.+?)[\.!]", text, re.IGNORECASE | re.DOTALL)
             poke_name = match.group(1).replace('\n', '').strip() if match else "Pokemon"
@@ -319,7 +312,6 @@ async def run_userbot(user_id, session_str):
             config['mode'] = 'SEARCHING'
             return
 
-        # --- BATTLE LOGIC (HUMAN SPEED) ---
         is_battle_screen = False
         if text.strip().startswith("Wild"):
             is_battle_screen = True
@@ -332,19 +324,14 @@ async def run_userbot(user_id, session_str):
 
         if is_battle_screen:
             logger.info(f"[BATTLE] Screen detected for {user_id}")
-            
             if "failed" in text_lower:
-                # HUMAN RETRY: 1.5s - 2.5s
                 await asyncio.sleep(uniform(1.5, 2.5)) 
             else:
-                # HUMAN THROW: 2.5s - 4.0s
                 await asyncio.sleep(uniform(2.5, 4.0)) 
-                
             config['mode'] = 'ENGAGED'
             await robust_click(client, HEXA_ID, msg_id, "Throw Ball")
             return
 
-        # --- SPAWN LOGIC ---
         if "appeared!" in text:
             if "limit:" in text_lower:
                  match = re.search(r"limit:\s*(\d+)/(\d+)", text_lower)
@@ -358,8 +345,6 @@ async def run_userbot(user_id, session_str):
             match = re.search(r"wild\s+(.+?)\s+\(Lv", text, re.IGNORECASE)
             if match:
                 pokemon_name = match.group(1).strip()
-                
-                # --- SHINY & LIST CHECK ---
                 is_shiny = "✨" in pokemon_name or "✨" in text
                 target_found = False
                 
@@ -379,10 +364,7 @@ async def run_userbot(user_id, session_str):
                     update_stat(user_id, 'total_matched')
                     logger.info(f"[MATCH] Engaging {pokemon_name} for {user_id}")
                     config['mode'] = 'ENGAGED'
-                    
-                    # HUMAN REACTION: 1.0s - 2.0s
                     await asyncio.sleep(uniform(1.0, 2.0))
-                    
                     await robust_click(client, HEXA_ID, msg_id, "Engage")
                 else:
                     logger.info(f"[SKIP] {pokemon_name} ignored.")
@@ -433,7 +415,6 @@ async def cmd_info(event):
     if uid not in user_configs: return await event.reply("(!) Login first.")
     msg = get_status_text(uid)
     
-    # Dynamic Alert Button
     alert_status = user_configs[uid]['notification_status']
     alert_btn_text = "[Alerts: DM Only]" if alert_status == 0 else "[Alerts: DM + Group]"
     
@@ -485,7 +466,6 @@ async def cmd_gc(event):
         logger.info(f"[SETTINGS] {uid} linked group {gid}")
         await event.reply(f"[+] **Group Linked!**\nNotifications for user `{uid}` set here.")
 
-# --- NEW ALERT COMMAND WITH BUTTONS ---
 @master_bot.on(events.NewMessage(pattern='/alert'))
 async def cmd_alert(event):
     uid = event.sender_id
@@ -507,16 +487,13 @@ async def alert_toggle_handler(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.answer("Login required.", alert=True)
     
-    # Toggle logic
     curr = user_configs[uid]['notification_status']
     new_status = 1 if curr == 0 else 0
     update_notification_settings(uid, status=new_status)
     
-    # Determine source (Info panel or Alert command)
     data = event.data.decode('utf-8')
     
     if "info" in data:
-        # Update Info Panel
         alert_btn_text = "[Alerts: DM Only]" if new_status == 0 else "[Alerts: DM + Group]"
         buttons = [
             [Button.inline(alert_btn_text, b"toggle_alert_info")],
@@ -526,7 +503,6 @@ async def alert_toggle_handler(event):
             await event.edit(get_status_text(uid), buttons=buttons)
         except: pass
     else:
-        # Update Alert Command Message
         status_text = "DM + Group [!]" if new_status == 1 else "DM Only [x]"
         btn_text = "Switch to DM Only" if new_status == 1 else "Switch to DM + Group"
         msg = (f"⎔ **Notification Settings**\n"
@@ -780,6 +756,7 @@ async def cmd_fullexport(event):
     logger.info(f"[OWNER] Database exported.")
     await event.reply("[SAVE] **Full Database Backup (ZIP):**", file=zip_buffer)
 
+# --- INSTANT RESTORE & CONNECT ---
 @master_bot.on(events.NewMessage(pattern='/fullimport'))
 async def cmd_fullimport(event):
     if event.sender_id != OWNER_ID: return
@@ -795,18 +772,49 @@ async def cmd_fullimport(event):
         
         cursor = db.cursor()
         count = 0
+        connected_count = 0
+        
         for u in users:
+            # 1. Update Database
             cursor.execute("""INSERT OR REPLACE INTO users 
                               (user_id, session, poke_list, ball, total_matched, total_caught, total_fled, total_shiny, start_time, notification_status, group_id) 
                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", 
                            (u['user_id'], u['session'], u['poke_list'], u['ball'], 
                             u['total_matched'], u['total_caught'], u['total_fled'], u.get('total_shiny', 0),
                             u['start_time'], u['notification_status'], u['group_id']))
+            
+            # 2. Update Memory (RAM)
+            try: current_list = json.loads(u['poke_list'])
+            except: current_list = DEFAULT_LIST
+            
+            user_configs[u['user_id']] = {
+                'list': current_list, 
+                'ball': u['ball'], 
+                'hunting': False, 
+                'mode': 'STOPPED',
+                'stats': {
+                    'total_caught': u['total_caught'], 
+                    'total_fled': u['total_fled'], 
+                    'total_matched': u['total_matched'],
+                    'total_shiny': u.get('total_shiny', 0)
+                }, 
+                'notification_status': u['notification_status'], 
+                'group_id': u['group_id']
+            }
+
+            # 3. Connect Client Immediately (if not already connected)
+            if u['user_id'] not in user_clients:
+                asyncio.create_task(run_userbot(u['user_id'], u['session']))
+                connected_count += 1
+            
             count += 1
+
         db.commit()
-        logger.info(f"[OWNER] Database imported {count} users.")
-        await event.reply(f"[RESTORE] **Restored** {count} users from ZIP.")
+        logger.info(f"[OWNER] Database imported {count} users. Connected {connected_count} new sessions.")
+        await event.reply(f"[RESTORE] **Success!**\n» Restored: {count} users\n» Connected Now: {connected_count}")
+        
     except Exception as e:
+        logger.error(f"Import Error: {e}")
         await event.reply(f"[ERR] Import Failed: {str(e)}")
 
 @master_bot.on(events.NewMessage(pattern=r'/schedule (on|off|status)'))
@@ -836,7 +844,7 @@ async def cmd_sched_start(event):
     except ValueError:
         await event.reply("(!) Invalid Format. Use `HH:MM AM/PM`")
 
-# --- HELP MENU (Help Only - REMOVED /start) ---
+# --- HELP MENU (Help Only) ---
 @master_bot.on(events.NewMessage(pattern='/help'))
 async def cmd_help(event):
     # Public Help
