@@ -114,10 +114,9 @@ master_bot = TelegramClient('master_bot', API_ID, API_HASH).start(bot_token=BOT_
 # --- HELPER FUNCTIONS ---
 async def send_notification(user_id, message, file_path=None):
     config = user_configs.get(user_id)
-    if not config or config.get('notification_status') == 0: return
+    if not config: return
 
-    target_id = config.get('group_id') if config.get('group_id') else user_id
-    
+    # --- PREPARE MESSAGE ---
     try:
         user = await master_bot.get_entity(user_id)
         first_name = user.first_name if user.first_name else "Hunter"
@@ -127,14 +126,29 @@ async def send_notification(user_id, message, file_path=None):
 
     final_msg = f"{header}\n\n{message}"
 
+    # 1. ALWAYS SEND TO DM (PRIVATE CHAT)
     try:
         if file_path:
-            await master_bot.send_file(target_id, file_path, caption=final_msg)
+            await master_bot.send_file(user_id, file_path, caption=final_msg)
         else:
-            await master_bot.send_message(target_id, final_msg)
-        logger.info(f"[NOTIFY] Alert sent to {target_id}")
+            await master_bot.send_message(user_id, final_msg)
+        logger.info(f"[NOTIFY] Sent to DM: {user_id}")
     except Exception as e:
-        logger.error(f"Failed to send notification to {target_id}: {e}")
+        logger.error(f"[NOTIFY FAIL] DM {user_id}: {e}")
+
+    # 2. IF ALERTS ON -> ALSO SEND TO GROUP
+    if config.get('notification_status') == 1:
+        group_id = config.get('group_id')
+        # Ensure group exists and is not the same as the user ID (to avoid duplicate DM)
+        if group_id and group_id != 0 and group_id != user_id:
+            try:
+                if file_path:
+                    await master_bot.send_file(group_id, file_path, caption=final_msg)
+                else:
+                    await master_bot.send_message(group_id, final_msg)
+                logger.info(f"[NOTIFY] Sent to Group: {group_id}")
+            except Exception as e:
+                logger.error(f"[NOTIFY FAIL] Group {group_id}: {e}")
 
 # --- ROBUST CLICKER ---
 async def robust_click(client, chat_id, msg_id, text_to_click):
@@ -418,13 +432,26 @@ async def cmd_info(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.reply("(!) Login first.")
     msg = get_status_text(uid)
-    await event.reply(msg, buttons=[Button.inline("[Refresh Stats]", b"refresh_stats")])
+    
+    # Dynamic Alert Button
+    alert_status = user_configs[uid]['notification_status']
+    alert_btn_text = "[Alerts: DM Only]" if alert_status == 0 else "[Alerts: DM + Group]"
+    
+    buttons = [
+        [Button.inline(alert_btn_text, b"toggle_alert_info")],
+        [Button.inline("[Refresh Stats]", b"refresh_stats")]
+    ]
+    await event.reply(msg, buttons=buttons)
 
 def get_status_text(uid):
     stats = user_configs[uid]['stats']
+    notif_status = user_configs[uid]['notification_status']
+    alert_text = "DM + Group [!]" if notif_status == 1 else "DM Only [x]"
+    
     return (f"⎔ **Hunter Info** (Auto-resets 5 AM IST)\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"» **State:** {'[ON] Active' if user_configs[uid]['hunting'] else '[OFF] Idle'}\n"
+            f"» **Alerts:** {alert_text}\n"
             f"» **Matched:** {stats['total_matched']}\n"
             f"» **Caught:** {stats['total_caught']}\n"
             f"» **Fled:** {stats['total_fled']}\n"
@@ -436,7 +463,13 @@ async def refresh_stats_handler(event):
     uid = event.sender_id
     if uid in user_configs:
         try:
-            await event.edit(get_status_text(uid), buttons=[Button.inline("[Refresh Stats]", b"refresh_stats")])
+            alert_status = user_configs[uid]['notification_status']
+            alert_btn_text = "[Alerts: DM Only]" if alert_status == 0 else "[Alerts: DM + Group]"
+            buttons = [
+                [Button.inline(alert_btn_text, b"toggle_alert_info")],
+                [Button.inline("[Refresh Stats]", b"refresh_stats")]
+            ]
+            await event.edit(get_status_text(uid), buttons=buttons)
         except MessageNotModifiedError:
             pass
         except Exception as e:
@@ -452,16 +485,59 @@ async def cmd_gc(event):
         logger.info(f"[SETTINGS] {uid} linked group {gid}")
         await event.reply(f"[+] **Group Linked!**\nNotifications for user `{uid}` set here.")
 
+# --- NEW ALERT COMMAND WITH BUTTONS ---
 @master_bot.on(events.NewMessage(pattern='/alert'))
 async def cmd_alert(event):
     uid = event.sender_id
-    if uid not in user_configs: return
+    if uid not in user_configs: return await event.reply("(!) Please /login first.")
+    
+    current_status = user_configs[uid]['notification_status']
+    status_text = "DM + Group [!]" if current_status == 1 else "DM Only [x]"
+    btn_text = "Switch to DM Only" if current_status == 1 else "Switch to DM + Group"
+    
+    msg = (f"⎔ **Notification Settings**\n"
+           f"━━━━━━━━━━━━━━━━━━\n"
+           f"» **Current Mode:** {status_text}\n"
+           f"Use the button below to toggle group broadcasts.")
+           
+    await event.reply(msg, buttons=[Button.inline(btn_text, b"toggle_alert_btn")])
+
+@master_bot.on(events.CallbackQuery(pattern=b"toggle_alert_(.*)"))
+async def alert_toggle_handler(event):
+    uid = event.sender_id
+    if uid not in user_configs: return await event.answer("Login required.", alert=True)
+    
+    # Toggle logic
     curr = user_configs[uid]['notification_status']
     new_status = 1 if curr == 0 else 0
     update_notification_settings(uid, status=new_status)
-    logger.info(f"[SETTINGS] {uid} toggled alerts to {new_status}")
-    state = "ON [!]" if new_status == 1 else "OFF [x]"
-    await event.reply(f"⎔ **Alert Settings**\n» Alerts are now **{state}**")
+    
+    # Determine source (Info panel or Alert command)
+    data = event.data.decode('utf-8')
+    
+    if "info" in data:
+        # Update Info Panel
+        alert_btn_text = "[Alerts: DM Only]" if new_status == 0 else "[Alerts: DM + Group]"
+        buttons = [
+            [Button.inline(alert_btn_text, b"toggle_alert_info")],
+            [Button.inline("[Refresh Stats]", b"refresh_stats")]
+        ]
+        try:
+            await event.edit(get_status_text(uid), buttons=buttons)
+        except: pass
+    else:
+        # Update Alert Command Message
+        status_text = "DM + Group [!]" if new_status == 1 else "DM Only [x]"
+        btn_text = "Switch to DM Only" if new_status == 1 else "Switch to DM + Group"
+        msg = (f"⎔ **Notification Settings**\n"
+               f"━━━━━━━━━━━━━━━━━━\n"
+               f"» **Current Mode:** {status_text}\n"
+               f"Use the button below to toggle group broadcasts.")
+        try:
+            await event.edit(msg, buttons=[Button.inline(btn_text, b"toggle_alert_btn")])
+        except: pass
+        
+    await event.answer(f"Alerts set to: {'DM + Group' if new_status == 1 else 'DM Only'}")
 
 @master_bot.on(events.NewMessage(pattern='/list'))
 async def view_list(event):
@@ -642,7 +718,6 @@ async def refresh_log_handler(event):
             [Button.inline("[DL] Download Full Log", b"dl_log")]
         ]
         
-        # UPDATED UI: LOG FORMAT + ERROR HANDLING
         try:
             await event.edit(f"**System Log** (Refreshed):\n```log\n{log_preview}\n```", buttons=buttons)
         except MessageNotModifiedError:
@@ -761,7 +836,7 @@ async def cmd_sched_start(event):
     except ValueError:
         await event.reply("(!) Invalid Format. Use `HH:MM AM/PM`")
 
-# --- HELP MENU (RENAMED FROM /START) ---
+# --- HELP MENU (Help Only - REMOVED /start) ---
 @master_bot.on(events.NewMessage(pattern='/help'))
 async def cmd_help(event):
     # Public Help
@@ -781,7 +856,7 @@ async def cmd_help(event):
         "» /logout - Delete session data\n\n"
         "⎔ **Alerts**\n"
         "» /gc - Set notification group\n"
-        "» /alert - Toggle alerts ON/OFF\n"
+        "» /alert - Toggle Group Broadcasts\n"
     )
     
     # Owner Append
