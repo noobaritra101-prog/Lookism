@@ -47,7 +47,7 @@ user_clients = {}
 user_configs = {}
 scheduler_settings = {
     'active': False,
-    'start_time': "10:00 AM",
+    'start_time': "08:00 AM",
     'last_reset': None
 }
 
@@ -250,11 +250,19 @@ async def run_userbot(user_id, session_str):
         text_lower = text.lower()
         msg_id = event.message.id
         
+        # --- EXIT CONDITIONS ---
         if "already played the safari game today" in text_lower:
             config['hunting'] = False
             config['mode'] = 'STOPPED'
-            logger.info(f"[STOP] Daily limit for {user_id}")
+            logger.info(f"[STOP] Daily limit (already played) for {user_id}")
             await send_notification(user_id, "[!] **Daily Limit Reached!**\nAuto-stopper triggered.")
+            return
+
+        if "daily hunt limit reached" in text_lower:
+            config['hunting'] = False
+            config['mode'] = 'STOPPED'
+            logger.info(f"[STOP] Daily hunt limit reached for {user_id}")
+            await send_notification(user_id, "[!] **Daily Hunt Limit Reached!**\nAuto-stopper triggered.")
             return
 
         if "run out of safari balls" in text_lower:
@@ -271,6 +279,7 @@ async def run_userbot(user_id, session_str):
             await send_notification(user_id, "[!] **Safari Session Finished!**")
             return
         
+        # --- AUTO-START CONDITION ---
         if "already in the" in text_lower and "safari zone" in text_lower:
             if config.get('mode') == 'SAFARI_INIT' or not config.get('hunting'):
                 logger.info(f"[INIT] 'Already in Safari' detected for {user_id}. Auto-starting.")
@@ -282,11 +291,13 @@ async def run_userbot(user_id, session_str):
 
         if not config.get('hunting') and config.get('mode') != 'ENGAGED': return
 
+        # --- SHINY INDICATOR ---
         if "✨ shiny found" in text_lower:
              update_stat(user_id, 'total_shiny')
              logger.info(f"[SHINY] Shiny indicator found for {user_id}!")
              await send_notification(user_id, "★ **SHINY DETECTED!**\nAuto-catching process continues...")
 
+        # --- CATCH LOGIC ---
         if "caught a wild" in text_lower:
             match = re.search(r"caught\s+a\s+wild\s+(.+?)[\.!]", text, re.IGNORECASE | re.DOTALL)
             poke_name = match.group(1).replace('\n', '').strip() if match else "Pokemon"
@@ -312,6 +323,7 @@ async def run_userbot(user_id, session_str):
             config['mode'] = 'SEARCHING'
             return
 
+        # --- BATTLE LOGIC ---
         is_battle_screen = False
         if text.strip().startswith("Wild"):
             is_battle_screen = True
@@ -332,6 +344,7 @@ async def run_userbot(user_id, session_str):
             await robust_click(client, HEXA_ID, msg_id, "Throw Ball")
             return
 
+        # --- SPAWN LOGIC ---
         if "appeared!" in text:
             if "limit:" in text_lower:
                  match = re.search(r"limit:\s*(\d+)/(\d+)", text_lower)
