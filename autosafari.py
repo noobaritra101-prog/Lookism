@@ -204,20 +204,56 @@ async def robust_click(client, chat_id, msg_id, text_to_click):
     logger.error(f"[CLICK FAILED] Could not click '{text_to_click}' after {max_retries} attempts.")
     return False
 
-# --- RETRY LOGIC FOR /ENTER ---
-async def send_enter_retry(client):
-    """Retries sending /enter up to 5 times."""
-    for i in range(5):
-        try:
-            await client.send_message(HEXA_ID, "/enter")
+# --- [UPDATED] INTELLIGENT RETRY FOR /ENTER ---
+async def send_enter_retry(client, user_id):
+    """
+    Sends /enter, waits 2s, checks if bot replied.
+    If no reply (mode still 'SAFARI_INIT'), retries up to 5 times.
+    """
+    if user_id not in user_configs: return
+    
+    logger.info(f"[START] Attempting /enter sequence for {user_id}")
+    
+    for i in range(1, 6): # 5 attempts
+        # Check current state before sending
+        current_mode = user_configs[user_id]['mode']
+        
+        # STOP conditions: 
+        # - SEARCHING: means reply received, success!
+        # - STOPPED: means limit reached or error reply received.
+        if current_mode == 'SEARCHING':
+            logger.info(f"[START] {user_id} is already searching. Sequence Complete.")
             return True
+        elif current_mode == 'STOPPED':
+            logger.info(f"[START] {user_id} stopped (Limit/Error). Sequence Aborted.")
+            return False
+
+        try:
+            # Send Command
+            await client.send_message(HEXA_ID, "/enter")
+            logger.info(f"[START] Sent /enter (Attempt {i}/5) for {user_id}")
+            
+            # WAIT 2 SECONDS FOR REPLY
+            await asyncio.sleep(2.0)
+            
+            # CHECK IF REPLY RECEIVED (Mode changed?)
+            new_mode = user_configs[user_id]['mode']
+            
+            if new_mode == 'SEARCHING':
+                logger.info(f"[START] Success! {user_id} entered safari.")
+                return True
+            
+            # If still 'SAFARI_INIT', loop continues to retry...
+            
         except FloodWaitError as e:
             wait_time = e.seconds + 2
-            logger.warning(f"[ENTER FLOOD] Waiting {wait_time}s before retrying /enter")
+            logger.warning(f"[ENTER FLOOD] Waiting {wait_time}s")
             await asyncio.sleep(wait_time)
         except Exception as e:
-            logger.error(f"[ENTER ERROR] Attempt {i+1}: {e}")
+            logger.error(f"[ENTER ERROR] {e}")
             await asyncio.sleep(2)
+            
+    logger.warning(f"[START FAILED] No reply for {user_id} after 5 attempts.")
     return False
 
 # --- HUNT LOOP (2 SEC INTERVAL) ---
@@ -422,7 +458,8 @@ async def run_userbot(user_id, session_str):
     async def msg_handler(event):
         if re.search(r"welcome to the .*? safari zone", event.raw_text.lower()):
             user_configs[user_id]['hunting'] = True
-            user_configs[user_id]['mode'] = 'SEARCHING'
+            # THIS TRIGGER SIGNALS SUCCESS FOR /ENTER
+            user_configs[user_id]['mode'] = 'SEARCHING' 
             logger.info(f"[INIT] Welcome msg detected for {user_id}")
             asyncio.create_task(send_hunt_loop(client, HEXA_ID, user_id))
             return
@@ -449,7 +486,8 @@ async def cmd_safari(event):
     user_configs[uid]['mode'] = 'SAFARI_INIT'
     logger.info(f"[CMD] /safari by {uid}")
     await event.reply("■ **Safari Started!**\nInitiating sequence...")
-    asyncio.create_task(send_enter_retry(user_clients[uid]))
+    # [APPLY RETRY WITH UID]
+    asyncio.create_task(send_enter_retry(user_clients[uid], uid))
 
 @master_bot.on(events.NewMessage(pattern='/exit'))
 async def cmd_exit(event):
@@ -668,25 +706,32 @@ async def cmd_logout(event):
     if uid not in user_configs: 
         return await event.reply("(!) You are not logged in.")
 
-    # 1. Stop and Disconnect Client
+    msg = await event.reply("⏳ **Logging out...**")
+
+    # 1. Disconnect Client (Clean up network)
     if uid in user_clients:
         try:
             await user_clients[uid].disconnect()
             del user_clients[uid]
         except Exception as e:
             logger.error(f"Error disconnecting {uid}: {e}")
+            # Continue anyway to ensure DB is wiped
 
-    # 2. Delete from Database
+    # 2. Delete from Database (Permanent Removal)
     cursor = db.cursor()
     cursor.execute("DELETE FROM users WHERE user_id = ?", (uid,))
     db.commit()
 
-    # 3. Clear from Memory
+    # 3. Clear from Memory (RAM)
     if uid in user_configs:
         del user_configs[uid]
 
-    logger.info(f"[LOGOUT] User {uid} logged out.")
-    await event.reply("[-] **Logged out.**\nSession file deleted and bot disconnected.")
+    logger.info(f"[LOGOUT] User {uid} data completely wiped.")
+    await msg.edit("[-] **Logged Out Successfully.**\n\n"
+                   "• Session Terminated\n"
+                   "• Database Data Deleted\n"
+                   "• Configs Removed\n\n"
+                   "You can /login again anytime.")
 
 # --- OWNER ONLY COMMANDS ---
 
@@ -774,7 +819,8 @@ async def cmd_allsafari(event):
                 config['hunting'] = True
                 config['mode'] = 'SAFARI_INIT'
                 count += 1
-                asyncio.create_task(send_enter_retry(user_clients[uid]))
+                # [APPLY RETRY WITH UID]
+                asyncio.create_task(send_enter_retry(user_clients[uid], uid))
         else:
             skipped += 1
             logger.warning(f"[SKIP] User {uid} has config but no active client.")
@@ -794,26 +840,32 @@ async def cmd_allexit(event):
     logger.info(f"[OWNER] Force stopped {count} bots.")
     await event.reply(f"[STOP] **Force Stopped** {count} bots.")
 
+# ================= DATABASE BACKUP & RESTORE =================
+
 @master_bot.on(events.NewMessage(pattern='/fullexport'))
 async def cmd_fullexport(event):
     if event.sender_id != OWNER_ID: return
+    
+    # 1. Fetch all data from DB
     cursor = db.cursor()
     cursor.execute("SELECT * FROM users")
     columns = [description[0] for description in cursor.description]
     rows = cursor.fetchall()
+    
+    # 2. Convert to list of dicts
     data = [dict(zip(columns, row)) for row in rows]
     json_data = json.dumps(data, indent=4)
     
+    # 3. Zip it (securely)
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
         zip_file.writestr("hexabot_data.json", json_data)
     zip_buffer.seek(0)
-    zip_buffer.name = f"hexabot_backup_{datetime.now().strftime('%Y%m%d')}.zip"
+    zip_buffer.name = f"hexabot_backup_{datetime.now().strftime('%Y%m%d_%H%M')}.zip"
     
-    logger.info(f"[OWNER] Database exported.")
-    await event.reply("[SAVE] **Full Database Backup (ZIP):**", file=zip_buffer)
+    logger.info(f"[OWNER] Full database export generated.")
+    await event.reply("[SAVE] **Full Database Backup (ZIP):**\nContains active sessions and configs.", file=zip_buffer)
 
-# --- INSTANT RESTORE & CONNECT ---
 @master_bot.on(events.NewMessage(pattern='/fullimport'))
 async def cmd_fullimport(event):
     if event.sender_id != OWNER_ID: return
@@ -821,7 +873,10 @@ async def cmd_fullimport(event):
     reply = await event.get_reply_message()
     if not reply.document: return await event.reply("(!) No file found.")
     
+    status_msg = await event.reply("⏳ **Restoring Database...**")
+    
     try:
+        # 1. Download and Extract
         file_bytes = await reply.download_media(bytes)
         with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
             with z.open("hexabot_data.json") as f:
@@ -829,22 +884,33 @@ async def cmd_fullimport(event):
         
         cursor = db.cursor()
         count = 0
-        connected_count = 0
+        restored_clients = 0
         
         for u in users:
-            # 1. Update Database
+            uid = u['user_id']
+            
+            # 2. IMPORTANT: Disconnect existing client if running (Clean Slate)
+            if uid in user_clients:
+                try:
+                    await user_clients[uid].disconnect()
+                    del user_clients[uid]
+                except Exception as e:
+                    logger.warning(f"[IMPORT] Error disconnecting {uid}: {e}")
+
+            # 3. Update Database (Restore Session)
+            # We use INSERT OR REPLACE to overwrite existing data with backup data
             cursor.execute("""INSERT OR REPLACE INTO users 
                               (user_id, session, poke_list, ball, total_matched, total_caught, total_fled, total_shiny, start_time, notification_status, group_id) 
                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", 
-                           (u['user_id'], u['session'], u['poke_list'], u['ball'], 
+                           (uid, u['session'], u['poke_list'], u['ball'], 
                             u['total_matched'], u['total_caught'], u['total_fled'], u.get('total_shiny', 0),
                             u['start_time'], u['notification_status'], u['group_id']))
             
-            # 2. Update Memory (RAM)
+            # 4. Update Memory Config
             try: current_list = json.loads(u['poke_list'])
             except: current_list = DEFAULT_LIST
             
-            user_configs[u['user_id']] = {
+            user_configs[uid] = {
                 'list': current_list, 
                 'ball': u['ball'], 
                 'hunting': False, 
@@ -859,20 +925,22 @@ async def cmd_fullimport(event):
                 'group_id': u['group_id']
             }
 
-            # 3. Connect Client Immediately (if not already connected)
-            if u['user_id'] not in user_clients:
-                asyncio.create_task(run_userbot(u['user_id'], u['session']))
-                connected_count += 1
-            
+            # 5. AUTO-CONNECT (The "No Login Needed" Magic)
+            # We immediately start the client using the session string from the backup
+            asyncio.create_task(run_userbot(uid, u['session']))
+            restored_clients += 1
             count += 1
 
         db.commit()
-        logger.info(f"[OWNER] Database imported {count} users. Connected {connected_count} new sessions.")
-        await event.reply(f"[RESTORE] **Success!**\n» Restored: {count} users\n» Connected Now: {connected_count}")
+        logger.info(f"[OWNER] Database imported. Restored {count} users.")
+        await status_msg.edit(f"[RESTORE] **Import Complete!**\n\n"
+                              f"✅ **Users Restored:** {count}\n"
+                              f"⚡ **Auto-Connected:** {restored_clients}\n"
+                              f"Sessions are active. No login required.")
         
     except Exception as e:
         logger.error(f"Import Error: {e}")
-        await event.reply(f"[ERR] Import Failed: {str(e)}")
+        await status_msg.edit(f"[ERR] **Import Failed:**\n`{str(e)}`")
 
 @master_bot.on(events.NewMessage(pattern=r'/schedule (on|off|status)'))
 async def cmd_schedule_toggle(event):
@@ -964,7 +1032,8 @@ async def scheduler_loop():
                         if not config['hunting']:
                             config['hunting'] = True
                             config['mode'] = 'SAFARI_INIT'
-                            asyncio.create_task(send_enter_retry(user_clients[uid]))
+                            # [APPLY RETRY WITH UID]
+                            asyncio.create_task(send_enter_retry(user_clients[uid], uid))
                 await asyncio.sleep(61)
         
         await asyncio.sleep(20)
