@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from random import randint, uniform
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
-from telethon.errors import SessionPasswordNeededError, MessageNotModifiedError, ConnectionError
+from telethon.errors import SessionPasswordNeededError, MessageNotModifiedError
 
 # --- CONFIGURATION ---
 API_ID = 26759620
