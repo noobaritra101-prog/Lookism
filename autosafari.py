@@ -42,7 +42,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# [FIX] Suppress Telethon "Sleeping for Xs" logs
+# Suppress Telethon "Sleeping for Xs" logs
 logging.getLogger('telethon').setLevel(logging.WARNING)
 
 # --- GLOBAL VARS ---
@@ -152,10 +152,10 @@ async def send_notification(user_id, message, file_path=None):
             except Exception as e:
                 logger.error(f"[NOTIFY FAIL] Group {group_id}: {e}")
 
-# --- [FIX] ROBUST CLICKER WITH RETRY ---
+# --- ROBUST CLICKER WITH RETRY ---
 async def robust_click(client, chat_id, msg_id, text_to_click):
     attempt = 1
-    max_retries = 10  # Increased retries
+    max_retries = 10
     
     while attempt <= max_retries:
         try:
@@ -177,7 +177,6 @@ async def robust_click(client, chat_id, msg_id, text_to_click):
                     break
             
             if target_index == -1:
-                # Button not found, might have updated already
                 await asyncio.sleep(0.5)
                 attempt += 1
                 continue
@@ -191,11 +190,9 @@ async def robust_click(client, chat_id, msg_id, text_to_click):
         except FloodWaitError as e:
             logger.warning(f"[CLICK FLOOD] Waiting {e.seconds}s")
             await asyncio.sleep(e.seconds + 1)
-            # Do not increment attempt on flood wait, just retry
             continue
             
         except MessageNotModifiedError:
-            # If message didn't change, we might have clicked successfully or it's laggy
             logger.info(f"[CLICK] Message not modified error (assumed success)")
             return True
 
@@ -207,7 +204,7 @@ async def robust_click(client, chat_id, msg_id, text_to_click):
     logger.error(f"[CLICK FAILED] Could not click '{text_to_click}' after {max_retries} attempts.")
     return False
 
-# --- [FIX] RETRY LOGIC FOR /ENTER ---
+# --- RETRY LOGIC FOR /ENTER ---
 async def send_enter_retry(client):
     """Retries sending /enter up to 5 times."""
     for i in range(5):
@@ -444,12 +441,15 @@ async def cmd_safari(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.reply("(!) Please /login first.")
     
+    # SAFETY: Check if client exists
+    if uid not in user_clients:
+        return await event.reply("(!) Client not connected. Try to /logout then /login.")
+
     user_configs[uid]['hunting'] = True
     user_configs[uid]['mode'] = 'SAFARI_INIT'
     logger.info(f"[CMD] /safari by {uid}")
     await event.reply("■ **Safari Started!**\nInitiating sequence...")
-    # [FIX] Use retry send
-    await send_enter_retry(user_clients[uid])
+    asyncio.create_task(send_enter_retry(user_clients[uid]))
 
 @master_bot.on(events.NewMessage(pattern='/exit'))
 async def cmd_exit(event):
@@ -766,15 +766,21 @@ async def download_log_handler(event):
 async def cmd_allsafari(event):
     if event.sender_id != OWNER_ID: return
     count = 0
+    skipped = 0
     for uid, config in user_configs.items():
-        if not config['hunting']:
-            config['hunting'] = True
-            config['mode'] = 'SAFARI_INIT'
-            count += 1
-            # [FIX] Use retry send
-            asyncio.create_task(send_enter_retry(user_clients[uid]))
-    logger.info(f"[OWNER] Force started {count} bots.")
-    await event.reply(f">>> **Force Started** {count} bots.")
+        # [FIX] Safety Check: Only try if client is connected
+        if uid in user_clients:
+            if not config['hunting']:
+                config['hunting'] = True
+                config['mode'] = 'SAFARI_INIT'
+                count += 1
+                asyncio.create_task(send_enter_retry(user_clients[uid]))
+        else:
+            skipped += 1
+            logger.warning(f"[SKIP] User {uid} has config but no active client.")
+
+    logger.info(f"[OWNER] Force started {count} bots. Skipped {skipped}.")
+    await event.reply(f">>> **Force Started** {count} bots.\n(Skipped {skipped} disconnected users)")
 
 @master_bot.on(events.NewMessage(pattern='/allexit'))
 async def cmd_allexit(event):
@@ -953,11 +959,12 @@ async def scheduler_loop():
             if time_str == scheduler_settings['start_time']:
                 logger.info("[SCHEDULER] Triggering Auto-Start...")
                 for uid, config in user_configs.items():
-                    if not config['hunting']:
-                        config['hunting'] = True
-                        config['mode'] = 'SAFARI_INIT'
-                        # [FIX] Use retry send
-                        asyncio.create_task(send_enter_retry(user_clients[uid]))
+                    # [FIX] Safety Check: Only start connected clients
+                    if uid in user_clients:
+                        if not config['hunting']:
+                            config['hunting'] = True
+                            config['mode'] = 'SAFARI_INIT'
+                            asyncio.create_task(send_enter_retry(user_clients[uid]))
                 await asyncio.sleep(61)
         
         await asyncio.sleep(20)
