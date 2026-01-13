@@ -204,7 +204,7 @@ async def robust_click(client, chat_id, msg_id, text_to_click):
     logger.error(f"[CLICK FAILED] Could not click '{text_to_click}' after {max_retries} attempts.")
     return False
 
-# --- [UPDATED] INTELLIGENT RETRY FOR /ENTER ---
+# --- INTELLIGENT RETRY FOR /ENTER ---
 async def send_enter_retry(client, user_id):
     """
     Sends /enter, waits 2s, checks if bot replied.
@@ -486,7 +486,6 @@ async def cmd_safari(event):
     user_configs[uid]['mode'] = 'SAFARI_INIT'
     logger.info(f"[CMD] /safari by {uid}")
     await event.reply("■ **Safari Started!**\nInitiating sequence...")
-    # [APPLY RETRY WITH UID]
     asyncio.create_task(send_enter_retry(user_clients[uid], uid))
 
 @master_bot.on(events.NewMessage(pattern='/exit'))
@@ -811,7 +810,8 @@ async def download_log_handler(event):
 async def cmd_allsafari(event):
     if event.sender_id != OWNER_ID: return
     count = 0
-    skipped = 0
+    skipped_users = []
+    
     for uid, config in user_configs.items():
         # [FIX] Safety Check: Only try if client is connected
         if uid in user_clients:
@@ -822,11 +822,20 @@ async def cmd_allsafari(event):
                 # [APPLY RETRY WITH UID]
                 asyncio.create_task(send_enter_retry(user_clients[uid], uid))
         else:
-            skipped += 1
+            # Add to skipped list with reason
+            skipped_users.append(f"`{uid}` (Disconnected)")
             logger.warning(f"[SKIP] User {uid} has config but no active client.")
 
-    logger.info(f"[OWNER] Force started {count} bots. Skipped {skipped}.")
-    await event.reply(f">>> **Force Started** {count} bots.\n(Skipped {skipped} disconnected users)")
+    # Prepare Status Message
+    msg = f">>> **Force Started** {count} bots."
+    
+    if skipped_users:
+        msg += f"\n\n⚠️ **Skipped ({len(skipped_users)}):**\n" + "\n".join([f"• {u}" for u in skipped_users])
+    else:
+        msg += "\n(All active users started successfully)"
+
+    logger.info(f"[OWNER] Force started {count} bots. Skipped {len(skipped_users)}.")
+    await event.reply(msg)
 
 @master_bot.on(events.NewMessage(pattern='/allexit'))
 async def cmd_allexit(event):
