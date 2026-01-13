@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from random import randint, uniform
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
-from telethon.errors import SessionPasswordNeededError, MessageNotModifiedError, FloodWaitError
+from telethon.errors import SessionPasswordNeededError, MessageNotModifiedError, ConnectionError
 
 # --- CONFIGURATION ---
 API_ID = 26759620
@@ -41,9 +41,6 @@ logging.basicConfig(
     ]
 )
 logger = logging.getLogger(__name__)
-
-# Suppress Telethon "Sleeping for Xs" logs
-logging.getLogger('telethon').setLevel(logging.WARNING)
 
 # --- GLOBAL VARS ---
 user_clients = {}
@@ -114,6 +111,26 @@ def update_notification_settings(user_id, status=None, group_id=None):
 # --- MASTER BOT INSTANCE ---
 master_bot = TelegramClient('master_bot', API_ID, API_HASH).start(bot_token=BOT_TOKEN)
 
+# --- HELPER: STOP & DISCONNECT ---
+async def stop_and_disconnect(user_id):
+    """Fully stops the userbot, sets state to OFF, and disconnects client."""
+    if user_id in user_configs:
+        user_configs[user_id]['hunting'] = False
+        user_configs[user_id]['mode'] = 'STOPPED'
+    
+    if user_id in user_clients:
+        try:
+            client = user_clients[user_id]
+            if client.is_connected():
+                await client.disconnect()
+                logger.info(f"[DISCONNECT] User {user_id} disconnected.")
+        except Exception as e:
+            logger.error(f"[DISCONNECT ERROR] {user_id}: {e}")
+        finally:
+            # Remove from clients dict so we know to restart it later
+            if user_id in user_clients:
+                del user_clients[user_id]
+
 # --- HELPER FUNCTIONS ---
 async def send_notification(user_id, message, file_path=None):
     config = user_configs.get(user_id)
@@ -135,7 +152,6 @@ async def send_notification(user_id, message, file_path=None):
             await master_bot.send_file(user_id, file_path, caption=final_msg)
         else:
             await master_bot.send_message(user_id, final_msg)
-        logger.info(f"[NOTIFY] Sent to DM: {user_id}")
     except Exception as e:
         logger.error(f"[NOTIFY FAIL] DM {user_id}: {e}")
 
@@ -148,23 +164,18 @@ async def send_notification(user_id, message, file_path=None):
                     await master_bot.send_file(group_id, file_path, caption=final_msg)
                 else:
                     await master_bot.send_message(group_id, final_msg)
-                logger.info(f"[NOTIFY] Sent to Group: {group_id}")
             except Exception as e:
                 logger.error(f"[NOTIFY FAIL] Group {group_id}: {e}")
 
-# --- ROBUST CLICKER WITH RETRY ---
+# --- ROBUST CLICKER ---
 async def robust_click(client, chat_id, msg_id, text_to_click):
     attempt = 1
-    max_retries = 10
-    
+    max_retries = 3
     while attempt <= max_retries:
         try:
-            # Refresh message to get latest buttons
             msg = await client.get_messages(chat_id, ids=msg_id)
-            
             if not msg or not msg.reply_markup:
-                if attempt < max_retries:
-                    await asyncio.sleep(1.0)
+                await asyncio.sleep(0.3)
                 attempt += 1
                 continue
 
@@ -177,83 +188,19 @@ async def robust_click(client, chat_id, msg_id, text_to_click):
                     break
             
             if target_index == -1:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.3)
                 attempt += 1
                 continue
 
-            # Attempt click
             await msg.click(target_index)
             logger.info(f"[CLICK] Clicked '{text_to_click}' on msg {msg_id}")
-            await asyncio.sleep(uniform(0.5, 1.0)) 
-            return True
-
-        except FloodWaitError as e:
-            logger.warning(f"[CLICK FLOOD] Waiting {e.seconds}s")
-            await asyncio.sleep(e.seconds + 1)
-            continue
-            
-        except MessageNotModifiedError:
-            logger.info(f"[CLICK] Message not modified error (assumed success)")
+            await asyncio.sleep(uniform(0.4, 0.6)) 
             return True
 
         except Exception as e:
             logger.error(f"[CLICK ERROR] {e}")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.3)
             attempt += 1
-            
-    logger.error(f"[CLICK FAILED] Could not click '{text_to_click}' after {max_retries} attempts.")
-    return False
-
-# --- INTELLIGENT RETRY FOR /ENTER ---
-async def send_enter_retry(client, user_id):
-    """
-    Sends /enter, waits 2s, checks if bot replied.
-    If no reply (mode still 'SAFARI_INIT'), retries up to 5 times.
-    """
-    if user_id not in user_configs: return
-    
-    logger.info(f"[START] Attempting /enter sequence for {user_id}")
-    
-    for i in range(1, 6): # 5 attempts
-        # Check current state before sending
-        current_mode = user_configs[user_id]['mode']
-        
-        # STOP conditions: 
-        # - SEARCHING: means reply received, success!
-        # - STOPPED: means limit reached or error reply received.
-        if current_mode == 'SEARCHING':
-            logger.info(f"[START] {user_id} is already searching. Sequence Complete.")
-            return True
-        elif current_mode == 'STOPPED':
-            logger.info(f"[START] {user_id} stopped (Limit/Error). Sequence Aborted.")
-            return False
-
-        try:
-            # Send Command
-            await client.send_message(HEXA_ID, "/enter")
-            logger.info(f"[START] Sent /enter (Attempt {i}/5) for {user_id}")
-            
-            # WAIT 2 SECONDS FOR REPLY
-            await asyncio.sleep(2.0)
-            
-            # CHECK IF REPLY RECEIVED (Mode changed?)
-            new_mode = user_configs[user_id]['mode']
-            
-            if new_mode == 'SEARCHING':
-                logger.info(f"[START] Success! {user_id} entered safari.")
-                return True
-            
-            # If still 'SAFARI_INIT', loop continues to retry...
-            
-        except FloodWaitError as e:
-            wait_time = e.seconds + 2
-            logger.warning(f"[ENTER FLOOD] Waiting {wait_time}s")
-            await asyncio.sleep(wait_time)
-        except Exception as e:
-            logger.error(f"[ENTER ERROR] {e}")
-            await asyncio.sleep(2)
-            
-    logger.warning(f"[START FAILED] No reply for {user_id} after 5 attempts.")
     return False
 
 # --- HUNT LOOP (2 SEC INTERVAL) ---
@@ -269,6 +216,11 @@ async def send_hunt_loop(client, chat_id, user_id):
     await asyncio.sleep(1)
 
     while True:
+        # Check connection first
+        if not client.is_connected():
+            logger.info(f"[LOOP] Client {user_id} disconnected. Stopping loop.")
+            return
+
         if user_id not in user_configs: return
         config = user_configs[user_id]
         
@@ -298,6 +250,9 @@ async def send_hunt_loop(client, chat_id, user_id):
             
             await asyncio.sleep(2.0)
 
+        except ConnectionError:
+            logger.error(f"[LOOP] Connection lost for {user_id}")
+            break
         except Exception as e:
             logger.error(f"[HUNT LOOP ERROR] {e}")
             await asyncio.sleep(2.0)
@@ -321,33 +276,29 @@ async def run_userbot(user_id, session_str):
         text_lower = text.lower()
         msg_id = event.message.id
         
-        # --- EXIT CONDITIONS ---
+        # --- EXIT CONDITIONS (TRIGGER FULL DISCONNECT) ---
         if "already played the safari game today" in text_lower:
-            config['hunting'] = False
-            config['mode'] = 'STOPPED'
             logger.info(f"[STOP] Daily limit (already played) for {user_id}")
             await send_notification(user_id, "[!] **Daily Limit Reached!**\nAuto-stopper triggered.")
+            await stop_and_disconnect(user_id)
             return
 
         if "daily hunt limit reached" in text_lower:
-            config['hunting'] = False
-            config['mode'] = 'STOPPED'
             logger.info(f"[STOP] Daily hunt limit reached for {user_id}")
             await send_notification(user_id, "[!] **Daily Hunt Limit Reached!**\nAuto-stopper triggered.")
+            await stop_and_disconnect(user_id)
             return
 
         if "run out of safari balls" in text_lower:
-            config['hunting'] = False
-            config['mode'] = 'STOPPED'
             logger.info(f"[STOP] No balls left for {user_id}")
             await send_notification(user_id, "[!] **Out of Safari Balls!**")
+            await stop_and_disconnect(user_id)
             return
 
         if "safari game has finished" in text_lower:
-            config['hunting'] = False
-            config['mode'] = 'STOPPED'
             logger.info(f"[STOP] Session finished for {user_id}")
             await send_notification(user_id, "[!] **Safari Session Finished!**")
+            await stop_and_disconnect(user_id)
             return
         
         # --- AUTO-START CONDITION ---
@@ -422,9 +373,11 @@ async def run_userbot(user_id, session_str):
                  if match:
                     curr, limit = int(match.group(1)), int(match.group(2))
                     if curr >= limit and config['hunting']: 
-                        config['hunting'] = False
                         logger.info(f"[LIMIT] Catch limit reached for {user_id}")
                         await send_notification(user_id, f"[!] **Limit Reached ({curr}/{limit})**")
+                        # Here we just stop hunting, but don't disconnect yet unless user wants
+                        config['hunting'] = False
+                        await stop_and_disconnect(user_id)
 
             match = re.search(r"wild\s+(.+?)\s+\(Lv", text, re.IGNORECASE)
             if match:
@@ -458,8 +411,7 @@ async def run_userbot(user_id, session_str):
     async def msg_handler(event):
         if re.search(r"welcome to the .*? safari zone", event.raw_text.lower()):
             user_configs[user_id]['hunting'] = True
-            # THIS TRIGGER SIGNALS SUCCESS FOR /ENTER
-            user_configs[user_id]['mode'] = 'SEARCHING' 
+            user_configs[user_id]['mode'] = 'SEARCHING'
             logger.info(f"[INIT] Welcome msg detected for {user_id}")
             asyncio.create_task(send_hunt_loop(client, HEXA_ID, user_id))
             return
@@ -478,24 +430,33 @@ async def cmd_safari(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.reply("(!) Please /login first.")
     
-    # SAFETY: Check if client exists
-    if uid not in user_clients:
-        return await event.reply("(!) Client not connected. Try to /logout then /login.")
+    # 1. RECONNECT IF DISCONNECTED
+    if uid not in user_clients or not user_clients[uid].is_connected():
+        logger.info(f"[STARTUP] Restarting client for {uid}...")
+        session = user_configs[uid].get('session')
+        if session:
+            asyncio.create_task(run_userbot(uid, session))
+            await asyncio.sleep(3) # Wait for connection
+        else:
+            return await event.reply("(!) Session missing. Please /login again.")
 
+    # 2. SET FLAGS
     user_configs[uid]['hunting'] = True
     user_configs[uid]['mode'] = 'SAFARI_INIT'
     logger.info(f"[CMD] /safari by {uid}")
-    await event.reply("■ **Safari Started!**\nInitiating sequence...")
-    asyncio.create_task(send_enter_retry(user_clients[uid], uid))
+    await event.reply("■ **Safari Started!**\nBot connected and initiating...")
+    
+    # 3. TRIGGER ENTRY
+    try: await user_clients[uid].send_message(HEXA_ID, "/enter")
+    except: pass
 
 @master_bot.on(events.NewMessage(pattern='/exit'))
 async def cmd_exit(event):
     uid = event.sender_id
     if uid in user_configs:
-        user_configs[uid]['hunting'] = False
-        user_configs[uid]['mode'] = 'STOPPED'
+        await stop_and_disconnect(uid)
         logger.info(f"[CMD] /exit by {uid}")
-        await event.reply("□ **Safari Stopped.**\nBot is now idle.")
+        await event.reply("□ **Safari Stopped & Disconnected.**\nSession is now offline.")
 
 @master_bot.on(events.NewMessage(pattern='/info'))
 async def cmd_info(event):
@@ -517,9 +478,12 @@ def get_status_text(uid):
     notif_status = user_configs[uid]['notification_status']
     alert_text = "DM + Group [!]" if notif_status == 1 else "DM Only [x]"
     
+    is_connected = uid in user_clients and user_clients[uid].is_connected()
+    state_txt = "[ON] Active" if (user_configs[uid]['hunting'] and is_connected) else "[OFF] Offline"
+    
     return (f"⎔ **Hunter Info** (Auto-resets 5 AM IST)\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"» **State:** {'[ON] Active' if user_configs[uid]['hunting'] else '[OFF] Idle'}\n"
+            f"» **State:** {state_txt}\n"
             f"» **Alerts:** {alert_text}\n"
             f"» **Matched:** {stats['total_matched']}\n"
             f"» **Caught:** {stats['total_caught']}\n"
@@ -675,9 +639,16 @@ async def login(event):
         db.commit()
         
         # Update Memory
-        user_configs[sender] = {'list': DEFAULT_LIST, 'ball': "Safari Ball", 'hunting': False, 'mode': 'STOPPED',
-                                'stats': {'total_caught': 0, 'total_fled': 0, 'total_matched':0, 'total_shiny': 0}, 
-                                'notification_status': 0, 'group_id': 0}
+        user_configs[sender] = {
+            'list': DEFAULT_LIST, 
+            'ball': "Safari Ball", 
+            'hunting': False, 
+            'mode': 'STOPPED',
+            'session': sess, # STORE SESSION IN MEMORY FOR RESTARTING
+            'stats': {'total_caught': 0, 'total_fled': 0, 'total_matched':0, 'total_shiny': 0}, 
+            'notification_status': 0, 
+            'group_id': 0
+        }
         
         # Start Client
         asyncio.create_task(run_userbot(sender, sess))
@@ -705,32 +676,20 @@ async def cmd_logout(event):
     if uid not in user_configs: 
         return await event.reply("(!) You are not logged in.")
 
-    msg = await event.reply("⏳ **Logging out...**")
+    # 1. Stop and Disconnect Client
+    await stop_and_disconnect(uid)
 
-    # 1. Disconnect Client (Clean up network)
-    if uid in user_clients:
-        try:
-            await user_clients[uid].disconnect()
-            del user_clients[uid]
-        except Exception as e:
-            logger.error(f"Error disconnecting {uid}: {e}")
-            # Continue anyway to ensure DB is wiped
-
-    # 2. Delete from Database (Permanent Removal)
+    # 2. Delete from Database
     cursor = db.cursor()
     cursor.execute("DELETE FROM users WHERE user_id = ?", (uid,))
     db.commit()
 
-    # 3. Clear from Memory (RAM)
+    # 3. Clear from Memory
     if uid in user_configs:
         del user_configs[uid]
 
-    logger.info(f"[LOGOUT] User {uid} data completely wiped.")
-    await msg.edit("[-] **Logged Out Successfully.**\n\n"
-                   "• Session Terminated\n"
-                   "• Database Data Deleted\n"
-                   "• Configs Removed\n\n"
-                   "You can /login again anytime.")
+    logger.info(f"[LOGOUT] User {uid} logged out.")
+    await event.reply("[-] **Logged out.**\nSession file deleted and bot disconnected.")
 
 # --- OWNER ONLY COMMANDS ---
 
@@ -739,13 +698,13 @@ async def cmd_global_stats(event):
     if event.sender_id != OWNER_ID: return
     
     total_users = len(user_configs)
-    active_users = sum(1 for u in user_configs.values() if u['hunting'])
+    active_users = sum(1 for uid in user_clients if user_clients[uid].is_connected())
     total_caught = sum(u['stats']['total_caught'] for u in user_configs.values())
     
     msg = (f"≡ **Global Stats (Owner)**\n"
            f"━━━━━━━━━━━━━━━━━━\n"
            f"» **Total Users:** {total_users}\n"
-           f"» **Currently Hunting:** {active_users}\n"
+           f"» **Connected Clients:** {active_users}\n"
            f"» **Total Catches:** {total_caught}\n"
            f"» **Scheduler:** {'Active [ON]' if scheduler_settings['active'] else 'Inactive [OFF]'}")
     await event.reply(msg)
@@ -810,71 +769,52 @@ async def download_log_handler(event):
 async def cmd_allsafari(event):
     if event.sender_id != OWNER_ID: return
     count = 0
-    skipped_users = []
-    
     for uid, config in user_configs.items():
-        # [FIX] Safety Check: Only try if client is connected
-        if uid in user_clients:
-            if not config['hunting']:
-                config['hunting'] = True
-                config['mode'] = 'SAFARI_INIT'
-                count += 1
-                # [APPLY RETRY WITH UID]
-                asyncio.create_task(send_enter_retry(user_clients[uid], uid))
-        else:
-            # Add to skipped list with reason
-            skipped_users.append(f"`{uid}` (Disconnected)")
-            logger.warning(f"[SKIP] User {uid} has config but no active client.")
+        if uid not in user_clients or not user_clients[uid].is_connected():
+             session = config.get('session')
+             if session:
+                 asyncio.create_task(run_userbot(uid, session))
+                 await asyncio.sleep(0.5)
 
-    # Prepare Status Message
-    msg = f">>> **Force Started** {count} bots."
-    
-    if skipped_users:
-        msg += f"\n\n⚠️ **Skipped ({len(skipped_users)}):**\n" + "\n".join([f"• {u}" for u in skipped_users])
-    else:
-        msg += "\n(All active users started successfully)"
-
-    logger.info(f"[OWNER] Force started {count} bots. Skipped {len(skipped_users)}.")
-    await event.reply(msg)
+        if not config['hunting']:
+            config['hunting'] = True
+            config['mode'] = 'SAFARI_INIT'
+            count += 1
+            try: await user_clients[uid].send_message(HEXA_ID, "/enter")
+            except: pass
+    logger.info(f"[OWNER] Force started {count} bots.")
+    await event.reply(f">>> **Force Started** {count} bots.")
 
 @master_bot.on(events.NewMessage(pattern='/allexit'))
 async def cmd_allexit(event):
     if event.sender_id != OWNER_ID: return
     count = 0
-    for config in user_configs.values():
-        if config['hunting']:
-            config['hunting'] = False
-            config['mode'] = 'STOPPED'
-            count += 1
+    for uid in list(user_clients.keys()):
+        await stop_and_disconnect(uid)
+        count += 1
     logger.info(f"[OWNER] Force stopped {count} bots.")
-    await event.reply(f"[STOP] **Force Stopped** {count} bots.")
-
-# ================= DATABASE BACKUP & RESTORE =================
+    await event.reply(f"[STOP] **Force Stopped & Disconnected** {count} bots.")
 
 @master_bot.on(events.NewMessage(pattern='/fullexport'))
 async def cmd_fullexport(event):
     if event.sender_id != OWNER_ID: return
-    
-    # 1. Fetch all data from DB
     cursor = db.cursor()
     cursor.execute("SELECT * FROM users")
     columns = [description[0] for description in cursor.description]
     rows = cursor.fetchall()
-    
-    # 2. Convert to list of dicts
     data = [dict(zip(columns, row)) for row in rows]
     json_data = json.dumps(data, indent=4)
     
-    # 3. Zip it (securely)
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
         zip_file.writestr("hexabot_data.json", json_data)
     zip_buffer.seek(0)
-    zip_buffer.name = f"hexabot_backup_{datetime.now().strftime('%Y%m%d_%H%M')}.zip"
+    zip_buffer.name = f"hexabot_backup_{datetime.now().strftime('%Y%m%d')}.zip"
     
-    logger.info(f"[OWNER] Full database export generated.")
-    await event.reply("[SAVE] **Full Database Backup (ZIP):**\nContains active sessions and configs.", file=zip_buffer)
+    logger.info(f"[OWNER] Database exported.")
+    await event.reply("[SAVE] **Full Database Backup (ZIP):**", file=zip_buffer)
 
+# --- INSTANT RESTORE & CONNECT ---
 @master_bot.on(events.NewMessage(pattern='/fullimport'))
 async def cmd_fullimport(event):
     if event.sender_id != OWNER_ID: return
@@ -882,10 +822,7 @@ async def cmd_fullimport(event):
     reply = await event.get_reply_message()
     if not reply.document: return await event.reply("(!) No file found.")
     
-    status_msg = await event.reply("⏳ **Restoring Database...**")
-    
     try:
-        # 1. Download and Extract
         file_bytes = await reply.download_media(bytes)
         with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
             with z.open("hexabot_data.json") as f:
@@ -893,37 +830,27 @@ async def cmd_fullimport(event):
         
         cursor = db.cursor()
         count = 0
-        restored_clients = 0
+        connected_count = 0
         
         for u in users:
-            uid = u['user_id']
-            
-            # 2. IMPORTANT: Disconnect existing client if running (Clean Slate)
-            if uid in user_clients:
-                try:
-                    await user_clients[uid].disconnect()
-                    del user_clients[uid]
-                except Exception as e:
-                    logger.warning(f"[IMPORT] Error disconnecting {uid}: {e}")
-
-            # 3. Update Database (Restore Session)
-            # We use INSERT OR REPLACE to overwrite existing data with backup data
+            # 1. Update Database
             cursor.execute("""INSERT OR REPLACE INTO users 
                               (user_id, session, poke_list, ball, total_matched, total_caught, total_fled, total_shiny, start_time, notification_status, group_id) 
                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", 
-                           (uid, u['session'], u['poke_list'], u['ball'], 
+                           (u['user_id'], u['session'], u['poke_list'], u['ball'], 
                             u['total_matched'], u['total_caught'], u['total_fled'], u.get('total_shiny', 0),
                             u['start_time'], u['notification_status'], u['group_id']))
             
-            # 4. Update Memory Config
+            # 2. Update Memory (RAM)
             try: current_list = json.loads(u['poke_list'])
             except: current_list = DEFAULT_LIST
             
-            user_configs[uid] = {
+            user_configs[u['user_id']] = {
                 'list': current_list, 
                 'ball': u['ball'], 
                 'hunting': False, 
                 'mode': 'STOPPED',
+                'session': u['session'], # IMPORTANT
                 'stats': {
                     'total_caught': u['total_caught'], 
                     'total_fled': u['total_fled'], 
@@ -934,22 +861,20 @@ async def cmd_fullimport(event):
                 'group_id': u['group_id']
             }
 
-            # 5. AUTO-CONNECT (The "No Login Needed" Magic)
-            # We immediately start the client using the session string from the backup
-            asyncio.create_task(run_userbot(uid, u['session']))
-            restored_clients += 1
+            # 3. Connect Client Immediately (if not already connected)
+            if u['user_id'] not in user_clients:
+                asyncio.create_task(run_userbot(u['user_id'], u['session']))
+                connected_count += 1
+            
             count += 1
 
         db.commit()
-        logger.info(f"[OWNER] Database imported. Restored {count} users.")
-        await status_msg.edit(f"[RESTORE] **Import Complete!**\n\n"
-                              f"✅ **Users Restored:** {count}\n"
-                              f"⚡ **Auto-Connected:** {restored_clients}\n"
-                              f"Sessions are active. No login required.")
+        logger.info(f"[OWNER] Database imported {count} users. Connected {connected_count} new sessions.")
+        await event.reply(f"[RESTORE] **Success!**\n» Restored: {count} users\n» Connected Now: {connected_count}")
         
     except Exception as e:
         logger.error(f"Import Error: {e}")
-        await status_msg.edit(f"[ERR] **Import Failed:**\n`{str(e)}`")
+        await event.reply(f"[ERR] Import Failed: {str(e)}")
 
 @master_bot.on(events.NewMessage(pattern=r'/schedule (on|off|status)'))
 async def cmd_schedule_toggle(event):
@@ -1036,13 +961,18 @@ async def scheduler_loop():
             if time_str == scheduler_settings['start_time']:
                 logger.info("[SCHEDULER] Triggering Auto-Start...")
                 for uid, config in user_configs.items():
-                    # [FIX] Safety Check: Only start connected clients
-                    if uid in user_clients:
-                        if not config['hunting']:
-                            config['hunting'] = True
-                            config['mode'] = 'SAFARI_INIT'
-                            # [APPLY RETRY WITH UID]
-                            asyncio.create_task(send_enter_retry(user_clients[uid], uid))
+                    if not config['hunting']:
+                        # Reconnect if needed
+                        if uid not in user_clients or not user_clients[uid].is_connected():
+                             session = config.get('session')
+                             if session:
+                                 asyncio.create_task(run_userbot(uid, session))
+                                 await asyncio.sleep(1.0)
+                        
+                        config['hunting'] = True
+                        config['mode'] = 'SAFARI_INIT'
+                        try: await user_clients[uid].send_message(HEXA_ID, "/enter")
+                        except: pass
                 await asyncio.sleep(61)
         
         await asyncio.sleep(20)
@@ -1065,6 +995,7 @@ async def main():
             'ball': data['ball'], 
             'hunting': False, 
             'mode': 'STOPPED',
+            'session': data['session'], # STORE SESSION
             'stats': {
                 'total_caught': data['total_caught'], 
                 'total_fled': data['total_fled'], 
