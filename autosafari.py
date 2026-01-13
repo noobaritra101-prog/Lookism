@@ -10,13 +10,13 @@ from datetime import datetime, timedelta, timezone
 from random import randint, uniform
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
-from telethon.errors import SessionPasswordNeededError, MessageNotModifiedError
+from telethon.errors import SessionPasswordNeededError, MessageNotModifiedError, FloodWaitError
 
 # --- CONFIGURATION ---
 API_ID = 26759620
 API_HASH = 'e5c2cfff7011b7fee949ed8293bafde8'
 BOT_TOKEN = '8099194577:AAEbWefIon2GS0f6xLSFietyaJuE3nxyw2g'
-OWNER_ID = 5716292610  # <--- YOUR ID
+OWNER_ID = 5716292610
 HEXA_ID = "HeXamonbot"
 DEFAULT_LIST = ["Mewtwo","Lugia","Ho-Oh","Celebi","Latias","Latios",
   "Kyogre","Groudon","Rayquaza","Jirachi","Deoxys","Dialga","Palkia",
@@ -41,6 +41,9 @@ logging.basicConfig(
     ]
 )
 logger = logging.getLogger(__name__)
+
+# [FIX] Suppress Telethon "Sleeping for Xs" logs
+logging.getLogger('telethon').setLevel(logging.WARNING)
 
 # --- GLOBAL VARS ---
 user_clients = {}
@@ -149,15 +152,19 @@ async def send_notification(user_id, message, file_path=None):
             except Exception as e:
                 logger.error(f"[NOTIFY FAIL] Group {group_id}: {e}")
 
-# --- ROBUST CLICKER ---
+# --- [FIX] ROBUST CLICKER WITH RETRY ---
 async def robust_click(client, chat_id, msg_id, text_to_click):
     attempt = 1
-    max_retries = 3
+    max_retries = 10  # Increased retries
+    
     while attempt <= max_retries:
         try:
+            # Refresh message to get latest buttons
             msg = await client.get_messages(chat_id, ids=msg_id)
+            
             if not msg or not msg.reply_markup:
-                await asyncio.sleep(0.3)
+                if attempt < max_retries:
+                    await asyncio.sleep(1.0)
                 attempt += 1
                 continue
 
@@ -170,19 +177,50 @@ async def robust_click(client, chat_id, msg_id, text_to_click):
                     break
             
             if target_index == -1:
-                await asyncio.sleep(0.3)
+                # Button not found, might have updated already
+                await asyncio.sleep(0.5)
                 attempt += 1
                 continue
 
+            # Attempt click
             await msg.click(target_index)
             logger.info(f"[CLICK] Clicked '{text_to_click}' on msg {msg_id}")
-            await asyncio.sleep(uniform(0.4, 0.6)) 
+            await asyncio.sleep(uniform(0.5, 1.0)) 
+            return True
+
+        except FloodWaitError as e:
+            logger.warning(f"[CLICK FLOOD] Waiting {e.seconds}s")
+            await asyncio.sleep(e.seconds + 1)
+            # Do not increment attempt on flood wait, just retry
+            continue
+            
+        except MessageNotModifiedError:
+            # If message didn't change, we might have clicked successfully or it's laggy
+            logger.info(f"[CLICK] Message not modified error (assumed success)")
             return True
 
         except Exception as e:
             logger.error(f"[CLICK ERROR] {e}")
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.5)
             attempt += 1
+            
+    logger.error(f"[CLICK FAILED] Could not click '{text_to_click}' after {max_retries} attempts.")
+    return False
+
+# --- [FIX] RETRY LOGIC FOR /ENTER ---
+async def send_enter_retry(client):
+    """Retries sending /enter up to 5 times."""
+    for i in range(5):
+        try:
+            await client.send_message(HEXA_ID, "/enter")
+            return True
+        except FloodWaitError as e:
+            wait_time = e.seconds + 2
+            logger.warning(f"[ENTER FLOOD] Waiting {wait_time}s before retrying /enter")
+            await asyncio.sleep(wait_time)
+        except Exception as e:
+            logger.error(f"[ENTER ERROR] Attempt {i+1}: {e}")
+            await asyncio.sleep(2)
     return False
 
 # --- HUNT LOOP (2 SEC INTERVAL) ---
@@ -410,8 +448,8 @@ async def cmd_safari(event):
     user_configs[uid]['mode'] = 'SAFARI_INIT'
     logger.info(f"[CMD] /safari by {uid}")
     await event.reply("■ **Safari Started!**\nInitiating sequence...")
-    try: await user_clients[uid].send_message(HEXA_ID, "/enter")
-    except: pass
+    # [FIX] Use retry send
+    await send_enter_retry(user_clients[uid])
 
 @master_bot.on(events.NewMessage(pattern='/exit'))
 async def cmd_exit(event):
@@ -733,8 +771,8 @@ async def cmd_allsafari(event):
             config['hunting'] = True
             config['mode'] = 'SAFARI_INIT'
             count += 1
-            try: await user_clients[uid].send_message(HEXA_ID, "/enter")
-            except: pass
+            # [FIX] Use retry send
+            asyncio.create_task(send_enter_retry(user_clients[uid]))
     logger.info(f"[OWNER] Force started {count} bots.")
     await event.reply(f">>> **Force Started** {count} bots.")
 
@@ -918,8 +956,8 @@ async def scheduler_loop():
                     if not config['hunting']:
                         config['hunting'] = True
                         config['mode'] = 'SAFARI_INIT'
-                        try: await user_clients[uid].send_message(HEXA_ID, "/enter")
-                        except: pass
+                        # [FIX] Use retry send
+                        asyncio.create_task(send_enter_retry(user_clients[uid]))
                 await asyncio.sleep(61)
         
         await asyncio.sleep(20)
