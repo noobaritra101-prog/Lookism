@@ -111,26 +111,6 @@ def update_notification_settings(user_id, status=None, group_id=None):
 # --- MASTER BOT INSTANCE ---
 master_bot = TelegramClient('master_bot', API_ID, API_HASH).start(bot_token=BOT_TOKEN)
 
-# --- HELPER: STOP & DISCONNECT ---
-async def stop_and_disconnect(user_id):
-    """Fully stops the userbot, sets state to OFF, and disconnects client."""
-    if user_id in user_configs:
-        user_configs[user_id]['hunting'] = False
-        user_configs[user_id]['mode'] = 'STOPPED'
-    
-    if user_id in user_clients:
-        try:
-            client = user_clients[user_id]
-            if client.is_connected():
-                await client.disconnect()
-                logger.info(f"[DISCONNECT] User {user_id} disconnected.")
-        except Exception as e:
-            logger.error(f"[DISCONNECT ERROR] {user_id}: {e}")
-        finally:
-            # Remove from clients dict so we know to restart it later
-            if user_id in user_clients:
-                del user_clients[user_id]
-
 # --- HELPER FUNCTIONS ---
 async def send_notification(user_id, message, file_path=None):
     config = user_configs.get(user_id)
@@ -152,6 +132,7 @@ async def send_notification(user_id, message, file_path=None):
             await master_bot.send_file(user_id, file_path, caption=final_msg)
         else:
             await master_bot.send_message(user_id, final_msg)
+        logger.info(f"[NOTIFY] Sent to DM: {user_id}")
     except Exception as e:
         logger.error(f"[NOTIFY FAIL] DM {user_id}: {e}")
 
@@ -164,6 +145,7 @@ async def send_notification(user_id, message, file_path=None):
                     await master_bot.send_file(group_id, file_path, caption=final_msg)
                 else:
                     await master_bot.send_message(group_id, final_msg)
+                logger.info(f"[NOTIFY] Sent to Group: {group_id}")
             except Exception as e:
                 logger.error(f"[NOTIFY FAIL] Group {group_id}: {e}")
 
@@ -216,11 +198,6 @@ async def send_hunt_loop(client, chat_id, user_id):
     await asyncio.sleep(1)
 
     while True:
-        # Check connection first
-        if not client.is_connected():
-            logger.info(f"[LOOP] Client {user_id} disconnected. Stopping loop.")
-            return
-
         if user_id not in user_configs: return
         config = user_configs[user_id]
         
@@ -250,9 +227,6 @@ async def send_hunt_loop(client, chat_id, user_id):
             
             await asyncio.sleep(2.0)
 
-        except ConnectionError:
-            logger.error(f"[LOOP] Connection lost for {user_id}")
-            break
         except Exception as e:
             logger.error(f"[HUNT LOOP ERROR] {e}")
             await asyncio.sleep(2.0)
@@ -276,32 +250,54 @@ async def run_userbot(user_id, session_str):
         text_lower = text.lower()
         msg_id = event.message.id
         
-        # --- EXIT CONDITIONS (TRIGGER FULL DISCONNECT) ---
+        # ==========================================
+        # 1. STRICT IDLE / OFF MODE FILTER
+        # ==========================================
+        # If the bot is NOT hunting (OFF/IDLE), we ignore the message completely.
+        # This prevents notifications, clicks, or logs when stopped.
+        if not config.get('hunting'):
+            # EXCEPTION: We allow the "Already in Safari" message to pass.
+            # This allows the bot to Auto-Start if you manually check status.
+            if "already in the" in text_lower and "safari zone" in text_lower:
+                pass 
+            else:
+                # SILENTLY RETURN - Do not process message
+                return 
+
+        # ==========================================
+        # 2. EXIT CONDITIONS (Only checks if currently ON)
+        # ==========================================
         if "already played the safari game today" in text_lower:
+            config['hunting'] = False
+            config['mode'] = 'STOPPED'
             logger.info(f"[STOP] Daily limit (already played) for {user_id}")
             await send_notification(user_id, "[!] **Daily Limit Reached!**\nAuto-stopper triggered.")
-            await stop_and_disconnect(user_id)
             return
 
         if "daily hunt limit reached" in text_lower:
+            config['hunting'] = False
+            config['mode'] = 'STOPPED'
             logger.info(f"[STOP] Daily hunt limit reached for {user_id}")
             await send_notification(user_id, "[!] **Daily Hunt Limit Reached!**\nAuto-stopper triggered.")
-            await stop_and_disconnect(user_id)
             return
 
         if "run out of safari balls" in text_lower:
+            config['hunting'] = False
+            config['mode'] = 'STOPPED'
             logger.info(f"[STOP] No balls left for {user_id}")
             await send_notification(user_id, "[!] **Out of Safari Balls!**")
-            await stop_and_disconnect(user_id)
             return
 
         if "safari game has finished" in text_lower:
+            config['hunting'] = False
+            config['mode'] = 'STOPPED'
             logger.info(f"[STOP] Session finished for {user_id}")
             await send_notification(user_id, "[!] **Safari Session Finished!**")
-            await stop_and_disconnect(user_id)
             return
         
-        # --- AUTO-START CONDITION ---
+        # ==========================================
+        # 3. AUTO-START & RESUME LOGIC
+        # ==========================================
         if "already in the" in text_lower and "safari zone" in text_lower:
             if config.get('mode') == 'SAFARI_INIT' or not config.get('hunting'):
                 logger.info(f"[INIT] 'Already in Safari' detected for {user_id}. Auto-starting.")
@@ -311,8 +307,13 @@ async def run_userbot(user_id, session_str):
                 asyncio.create_task(send_hunt_loop(client, HEXA_ID, user_id))
             return
 
+        # Double check to ensure we don't process game logic if somehow we slipped through
         if not config.get('hunting') and config.get('mode') != 'ENGAGED': return
 
+        # ==========================================
+        # 4. GAMEPLAY LOGIC (Shiny, Catch, Battle)
+        # ==========================================
+        
         # --- SHINY INDICATOR ---
         if "✨ shiny found" in text_lower:
              update_stat(user_id, 'total_shiny')
@@ -373,11 +374,9 @@ async def run_userbot(user_id, session_str):
                  if match:
                     curr, limit = int(match.group(1)), int(match.group(2))
                     if curr >= limit and config['hunting']: 
+                        config['hunting'] = False
                         logger.info(f"[LIMIT] Catch limit reached for {user_id}")
                         await send_notification(user_id, f"[!] **Limit Reached ({curr}/{limit})**")
-                        # Here we just stop hunting, but don't disconnect yet unless user wants
-                        config['hunting'] = False
-                        await stop_and_disconnect(user_id)
 
             match = re.search(r"wild\s+(.+?)\s+\(Lv", text, re.IGNORECASE)
             if match:
@@ -430,23 +429,10 @@ async def cmd_safari(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.reply("(!) Please /login first.")
     
-    # 1. RECONNECT IF DISCONNECTED
-    if uid not in user_clients or not user_clients[uid].is_connected():
-        logger.info(f"[STARTUP] Restarting client for {uid}...")
-        session = user_configs[uid].get('session')
-        if session:
-            asyncio.create_task(run_userbot(uid, session))
-            await asyncio.sleep(3) # Wait for connection
-        else:
-            return await event.reply("(!) Session missing. Please /login again.")
-
-    # 2. SET FLAGS
     user_configs[uid]['hunting'] = True
     user_configs[uid]['mode'] = 'SAFARI_INIT'
     logger.info(f"[CMD] /safari by {uid}")
-    await event.reply("■ **Safari Started!**\nBot connected and initiating...")
-    
-    # 3. TRIGGER ENTRY
+    await event.reply("■ **Safari Started!**\nInitiating sequence...")
     try: await user_clients[uid].send_message(HEXA_ID, "/enter")
     except: pass
 
@@ -454,9 +440,10 @@ async def cmd_safari(event):
 async def cmd_exit(event):
     uid = event.sender_id
     if uid in user_configs:
-        await stop_and_disconnect(uid)
+        user_configs[uid]['hunting'] = False
+        user_configs[uid]['mode'] = 'STOPPED'
         logger.info(f"[CMD] /exit by {uid}")
-        await event.reply("□ **Safari Stopped & Disconnected.**\nSession is now offline.")
+        await event.reply("□ **Safari Stopped.**\nBot is now idle.")
 
 @master_bot.on(events.NewMessage(pattern='/info'))
 async def cmd_info(event):
@@ -478,12 +465,9 @@ def get_status_text(uid):
     notif_status = user_configs[uid]['notification_status']
     alert_text = "DM + Group [!]" if notif_status == 1 else "DM Only [x]"
     
-    is_connected = uid in user_clients and user_clients[uid].is_connected()
-    state_txt = "[ON] Active" if (user_configs[uid]['hunting'] and is_connected) else "[OFF] Offline"
-    
     return (f"⎔ **Hunter Info** (Auto-resets 5 AM IST)\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"» **State:** {state_txt}\n"
+            f"» **State:** {'[ON] Active' if user_configs[uid]['hunting'] else '[OFF] Idle'}\n"
             f"» **Alerts:** {alert_text}\n"
             f"» **Matched:** {stats['total_matched']}\n"
             f"» **Caught:** {stats['total_caught']}\n"
@@ -639,16 +623,9 @@ async def login(event):
         db.commit()
         
         # Update Memory
-        user_configs[sender] = {
-            'list': DEFAULT_LIST, 
-            'ball': "Safari Ball", 
-            'hunting': False, 
-            'mode': 'STOPPED',
-            'session': sess, # STORE SESSION IN MEMORY FOR RESTARTING
-            'stats': {'total_caught': 0, 'total_fled': 0, 'total_matched':0, 'total_shiny': 0}, 
-            'notification_status': 0, 
-            'group_id': 0
-        }
+        user_configs[sender] = {'list': DEFAULT_LIST, 'ball': "Safari Ball", 'hunting': False, 'mode': 'STOPPED',
+                                'stats': {'total_caught': 0, 'total_fled': 0, 'total_matched':0, 'total_shiny': 0}, 
+                                'notification_status': 0, 'group_id': 0}
         
         # Start Client
         asyncio.create_task(run_userbot(sender, sess))
@@ -677,7 +654,12 @@ async def cmd_logout(event):
         return await event.reply("(!) You are not logged in.")
 
     # 1. Stop and Disconnect Client
-    await stop_and_disconnect(uid)
+    if uid in user_clients:
+        try:
+            await user_clients[uid].disconnect()
+            del user_clients[uid]
+        except Exception as e:
+            logger.error(f"Error disconnecting {uid}: {e}")
 
     # 2. Delete from Database
     cursor = db.cursor()
@@ -698,13 +680,13 @@ async def cmd_global_stats(event):
     if event.sender_id != OWNER_ID: return
     
     total_users = len(user_configs)
-    active_users = sum(1 for uid in user_clients if user_clients[uid].is_connected())
+    active_users = sum(1 for u in user_configs.values() if u['hunting'])
     total_caught = sum(u['stats']['total_caught'] for u in user_configs.values())
     
     msg = (f"≡ **Global Stats (Owner)**\n"
            f"━━━━━━━━━━━━━━━━━━\n"
            f"» **Total Users:** {total_users}\n"
-           f"» **Connected Clients:** {active_users}\n"
+           f"» **Currently Hunting:** {active_users}\n"
            f"» **Total Catches:** {total_caught}\n"
            f"» **Scheduler:** {'Active [ON]' if scheduler_settings['active'] else 'Inactive [OFF]'}")
     await event.reply(msg)
@@ -722,7 +704,6 @@ async def cmd_log(event):
         except:
             log_preview = "Error reading log."
 
-    # UPDATED UI: LOG FORMAT
     msg = f"**System Log** (Last 15 Lines):\n```log\n{log_preview}\n```"
     
     buttons = [
@@ -770,12 +751,6 @@ async def cmd_allsafari(event):
     if event.sender_id != OWNER_ID: return
     count = 0
     for uid, config in user_configs.items():
-        if uid not in user_clients or not user_clients[uid].is_connected():
-             session = config.get('session')
-             if session:
-                 asyncio.create_task(run_userbot(uid, session))
-                 await asyncio.sleep(0.5)
-
         if not config['hunting']:
             config['hunting'] = True
             config['mode'] = 'SAFARI_INIT'
@@ -789,11 +764,13 @@ async def cmd_allsafari(event):
 async def cmd_allexit(event):
     if event.sender_id != OWNER_ID: return
     count = 0
-    for uid in list(user_clients.keys()):
-        await stop_and_disconnect(uid)
-        count += 1
+    for config in user_configs.values():
+        if config['hunting']:
+            config['hunting'] = False
+            config['mode'] = 'STOPPED'
+            count += 1
     logger.info(f"[OWNER] Force stopped {count} bots.")
-    await event.reply(f"[STOP] **Force Stopped & Disconnected** {count} bots.")
+    await event.reply(f"[STOP] **Force Stopped** {count} bots.")
 
 @master_bot.on(events.NewMessage(pattern='/fullexport'))
 async def cmd_fullexport(event):
@@ -850,7 +827,6 @@ async def cmd_fullimport(event):
                 'ball': u['ball'], 
                 'hunting': False, 
                 'mode': 'STOPPED',
-                'session': u['session'], # IMPORTANT
                 'stats': {
                     'total_caught': u['total_caught'], 
                     'total_fled': u['total_fled'], 
@@ -962,13 +938,6 @@ async def scheduler_loop():
                 logger.info("[SCHEDULER] Triggering Auto-Start...")
                 for uid, config in user_configs.items():
                     if not config['hunting']:
-                        # Reconnect if needed
-                        if uid not in user_clients or not user_clients[uid].is_connected():
-                             session = config.get('session')
-                             if session:
-                                 asyncio.create_task(run_userbot(uid, session))
-                                 await asyncio.sleep(1.0)
-                        
                         config['hunting'] = True
                         config['mode'] = 'SAFARI_INIT'
                         try: await user_clients[uid].send_message(HEXA_ID, "/enter")
@@ -995,7 +964,6 @@ async def main():
             'ball': data['ball'], 
             'hunting': False, 
             'mode': 'STOPPED',
-            'session': data['session'], # STORE SESSION
             'stats': {
                 'total_caught': data['total_caught'], 
                 'total_fled': data['total_fled'], 
