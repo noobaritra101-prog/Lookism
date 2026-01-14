@@ -116,7 +116,6 @@ async def send_notification(user_id, message, file_path=None):
     config = user_configs.get(user_id)
     if not config: return
 
-    # --- PREPARE MESSAGE ---
     try:
         user = await master_bot.get_entity(user_id)
         first_name = user.first_name if user.first_name else "Hunter"
@@ -126,7 +125,6 @@ async def send_notification(user_id, message, file_path=None):
 
     final_msg = f"{header}\n\n{message}"
 
-    # 1. ALWAYS SEND TO DM (PRIVATE CHAT)
     try:
         if file_path:
             await master_bot.send_file(user_id, file_path, caption=final_msg)
@@ -136,7 +134,6 @@ async def send_notification(user_id, message, file_path=None):
     except Exception as e:
         logger.error(f"[NOTIFY FAIL] DM {user_id}: {e}")
 
-    # 2. IF ALERTS ON -> ALSO SEND TO GROUP
     if config.get('notification_status') == 1:
         group_id = config.get('group_id')
         if group_id and group_id != 0 and group_id != user_id:
@@ -250,23 +247,14 @@ async def run_userbot(user_id, session_str):
         text_lower = text.lower()
         msg_id = event.message.id
         
-        # ==========================================
         # 1. STRICT IDLE / OFF MODE FILTER
-        # ==========================================
-        # If the bot is NOT hunting (OFF/IDLE), we ignore the message completely.
-        # This prevents notifications, clicks, or logs when stopped.
         if not config.get('hunting'):
-            # EXCEPTION: We allow the "Already in Safari" message to pass.
-            # This allows the bot to Auto-Start if you manually check status.
             if "already in the" in text_lower and "safari zone" in text_lower:
                 pass 
             else:
-                # SILENTLY RETURN - Do not process message
                 return 
 
-        # ==========================================
-        # 2. EXIT CONDITIONS (Only checks if currently ON)
-        # ==========================================
+        # 2. EXIT CONDITIONS
         if "already played the safari game today" in text_lower:
             config['hunting'] = False
             config['mode'] = 'STOPPED'
@@ -295,9 +283,7 @@ async def run_userbot(user_id, session_str):
             await send_notification(user_id, "[!] **Safari Session Finished!**")
             return
         
-        # ==========================================
         # 3. AUTO-START & RESUME LOGIC
-        # ==========================================
         if "already in the" in text_lower and "safari zone" in text_lower:
             if config.get('mode') == 'SAFARI_INIT' or not config.get('hunting'):
                 logger.info(f"[INIT] 'Already in Safari' detected for {user_id}. Auto-starting.")
@@ -307,20 +293,14 @@ async def run_userbot(user_id, session_str):
                 asyncio.create_task(send_hunt_loop(client, HEXA_ID, user_id))
             return
 
-        # Double check to ensure we don't process game logic if somehow we slipped through
         if not config.get('hunting') and config.get('mode') != 'ENGAGED': return
 
-        # ==========================================
-        # 4. GAMEPLAY LOGIC (Shiny, Catch, Battle)
-        # ==========================================
-        
-        # --- SHINY INDICATOR ---
+        # 4. GAMEPLAY LOGIC
         if "✨ shiny found" in text_lower:
              update_stat(user_id, 'total_shiny')
              logger.info(f"[SHINY] Shiny indicator found for {user_id}!")
              await send_notification(user_id, "★ **SHINY DETECTED!**\nAuto-catching process continues...")
 
-        # --- CATCH LOGIC ---
         if "caught a wild" in text_lower:
             match = re.search(r"caught\s+a\s+wild\s+(.+?)[\.!]", text, re.IGNORECASE | re.DOTALL)
             poke_name = match.group(1).replace('\n', '').strip() if match else "Pokemon"
@@ -346,7 +326,6 @@ async def run_userbot(user_id, session_str):
             config['mode'] = 'SEARCHING'
             return
 
-        # --- BATTLE LOGIC ---
         is_battle_screen = False
         if text.strip().startswith("Wild"):
             is_battle_screen = True
@@ -367,7 +346,6 @@ async def run_userbot(user_id, session_str):
             await robust_click(client, HEXA_ID, msg_id, "Throw Ball")
             return
 
-        # --- SPAWN LOGIC ---
         if "appeared!" in text:
             if "limit:" in text_lower:
                  match = re.search(r"limit:\s*(\d+)/(\d+)", text_lower)
@@ -614,7 +592,6 @@ async def login(event):
         except Exception as e:
             return await conv.send_message(f"[x] Error: {e}")
         
-        # Save Session
         sess = client.session.save()
         cursor = db.cursor()
         now = datetime.now().isoformat()
@@ -622,17 +599,14 @@ async def login(event):
                        (sender, sess, json.dumps(DEFAULT_LIST), "Safari Ball", now))
         db.commit()
         
-        # Update Memory
         user_configs[sender] = {'list': DEFAULT_LIST, 'ball': "Safari Ball", 'hunting': False, 'mode': 'STOPPED',
                                 'stats': {'total_caught': 0, 'total_fled': 0, 'total_matched':0, 'total_shiny': 0}, 
                                 'notification_status': 0, 'group_id': 0}
         
-        # Start Client
         asyncio.create_task(run_userbot(sender, sess))
         logger.info(f"[LOGIN] User {sender} logged in.")
         await conv.send_message("[+] **Logged in successfully.**")
 
-        # --- OWNER ALERT ---
         try:
             me = await client.get_me()
             name = f"{me.first_name} {me.last_name if me.last_name else ''}".strip()
@@ -653,7 +627,6 @@ async def cmd_logout(event):
     if uid not in user_configs: 
         return await event.reply("(!) You are not logged in.")
 
-    # 1. Stop and Disconnect Client
     if uid in user_clients:
         try:
             await user_clients[uid].disconnect()
@@ -661,12 +634,10 @@ async def cmd_logout(event):
         except Exception as e:
             logger.error(f"Error disconnecting {uid}: {e}")
 
-    # 2. Delete from Database
     cursor = db.cursor()
     cursor.execute("DELETE FROM users WHERE user_id = ?", (uid,))
     db.commit()
 
-    # 3. Clear from Memory
     if uid in user_configs:
         del user_configs[uid]
 
@@ -791,7 +762,6 @@ async def cmd_fullexport(event):
     logger.info(f"[OWNER] Database exported.")
     await event.reply("[SAVE] **Full Database Backup (ZIP):**", file=zip_buffer)
 
-# --- INSTANT RESTORE & CONNECT ---
 @master_bot.on(events.NewMessage(pattern='/fullimport'))
 async def cmd_fullimport(event):
     if event.sender_id != OWNER_ID: return
@@ -799,7 +769,22 @@ async def cmd_fullimport(event):
     reply = await event.get_reply_message()
     if not reply.document: return await event.reply("(!) No file found.")
     
+    status_msg = await event.reply("⏳ **Importing...**\nStopping active bots first...")
+
     try:
+        # 1. STOP ALL ACTIVE CLIENTS
+        active_count = len(user_clients)
+        if active_count > 0:
+            for uid, client in list(user_clients.items()):
+                try:
+                    await client.disconnect()
+                except: pass
+            user_clients.clear()
+            user_configs.clear()
+            logger.info(f"[IMPORT] Stopped {active_count} active clients.")
+            await status_msg.edit(f"⏳ **Importing...**\nStopped {active_count} bots.\nReading file...")
+
+        # 2. READ FILE
         file_bytes = await reply.download_media(bytes)
         with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
             with z.open("hexabot_data.json") as f:
@@ -809,8 +794,8 @@ async def cmd_fullimport(event):
         count = 0
         connected_count = 0
         
+        # 3. LOAD DATA & RESTART
         for u in users:
-            # 1. Update Database
             cursor.execute("""INSERT OR REPLACE INTO users 
                               (user_id, session, poke_list, ball, total_matched, total_caught, total_fled, total_shiny, start_time, notification_status, group_id) 
                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", 
@@ -818,7 +803,6 @@ async def cmd_fullimport(event):
                             u['total_matched'], u['total_caught'], u['total_fled'], u.get('total_shiny', 0),
                             u['start_time'], u['notification_status'], u['group_id']))
             
-            # 2. Update Memory (RAM)
             try: current_list = json.loads(u['poke_list'])
             except: current_list = DEFAULT_LIST
             
@@ -837,20 +821,20 @@ async def cmd_fullimport(event):
                 'group_id': u['group_id']
             }
 
-            # 3. Connect Client Immediately (if not already connected)
-            if u['user_id'] not in user_clients:
-                asyncio.create_task(run_userbot(u['user_id'], u['session']))
-                connected_count += 1
-            
+            asyncio.create_task(run_userbot(u['user_id'], u['session']))
+            connected_count += 1
             count += 1
+            
+            if connected_count % 5 == 0:
+                await asyncio.sleep(1)
 
         db.commit()
         logger.info(f"[OWNER] Database imported {count} users. Connected {connected_count} new sessions.")
-        await event.reply(f"[RESTORE] **Success!**\n» Restored: {count} users\n» Connected Now: {connected_count}")
+        await status_msg.edit(f"[RESTORE] **Success!**\n\n» **Restored:** {count} users\n» **Active:** {connected_count} bots running\n\n_System refreshed completely._")
         
     except Exception as e:
         logger.error(f"Import Error: {e}")
-        await event.reply(f"[ERR] Import Failed: {str(e)}")
+        await status_msg.edit(f"[ERR] Import Failed: {str(e)}")
 
 @master_bot.on(events.NewMessage(pattern=r'/schedule (on|off|status)'))
 async def cmd_schedule_toggle(event):
@@ -882,7 +866,6 @@ async def cmd_sched_start(event):
 # --- HELP MENU (Help Only) ---
 @master_bot.on(events.NewMessage(pattern='/help'))
 async def cmd_help(event):
-    # Public Help
     msg = (
         "⎔ **Safari Bot Interface**\n"
         "━━━━━━━━━━━━━━━━━━\n"
@@ -902,7 +885,6 @@ async def cmd_help(event):
         "» /alert - Toggle Group Broadcasts\n"
     )
     
-    # Owner Append
     if event.sender_id == OWNER_ID:
         msg += (
             "\n⬣ **Owner Controls**\n"
