@@ -48,7 +48,7 @@ user_configs = {}
 user_tasks = {}
 scheduler_settings = {
     'active': False,
-    'start_time': "08:00 AM",
+    'start_time': "10:00 AM",
     'last_reset': None
 }
 
@@ -56,6 +56,7 @@ scheduler_settings = {
 def init_db():
     conn = sqlite3.connect('hexabot.db')
     cursor = conn.cursor()
+    # User Data
     cursor.execute('''CREATE TABLE IF NOT EXISTS users 
                       (user_id INTEGER PRIMARY KEY, 
                        session TEXT, 
@@ -68,6 +69,10 @@ def init_db():
                        start_time TEXT,
                        notification_status INTEGER DEFAULT 0,
                        group_id INTEGER DEFAULT 0)''')
+    
+    # Settings (For Scheduler Persistence)
+    cursor.execute('''CREATE TABLE IF NOT EXISTS settings 
+                      (key TEXT PRIMARY KEY, value TEXT)''')
     conn.commit()
     return conn
 
@@ -107,6 +112,18 @@ def update_notification_settings(user_id, status=None, group_id=None):
     if group_id is not None:
         cursor.execute("UPDATE users SET group_id = ? WHERE user_id = ?", (group_id, user_id))
         if user_id in user_configs: user_configs[user_id]['group_id'] = group_id
+    db.commit()
+
+# --- SETTINGS HELPERS (PERSISTENCE) ---
+def get_setting(key, default_value):
+    cursor = db.cursor()
+    cursor.execute("SELECT value FROM settings WHERE key = ?", (key,))
+    result = cursor.fetchone()
+    return result[0] if result else default_value
+
+def set_setting(key, value):
+    cursor = db.cursor()
+    cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)))
     db.commit()
 
 # --- MASTER BOT INSTANCE ---
@@ -183,7 +200,7 @@ async def robust_click(client, chat_id, msg_id, text_to_click):
             attempt += 1
     return False
 
-# --- AUTO ENTER LOOP (NEW FEATURE) ---
+# --- AUTO ENTER LOOP ---
 async def auto_enter_loop(client, uid):
     # Attempts to send /enter 10 times (approx 50 seconds of trying)
     for i in range(10):
@@ -809,7 +826,7 @@ async def cmd_fullimport(event):
     status_msg = await event.reply("⏳ **Importing...**\nStopping active bots first...")
 
     try:
-        # 1. CANCEL AND STOP ALL TASKS (Fix for Task Destroyed error)
+        # 1. CANCEL AND STOP ALL TASKS
         if user_tasks:
             for uid, task in list(user_tasks.items()):
                 task.cancel()
@@ -882,32 +899,54 @@ async def cmd_fullimport(event):
         logger.error(f"Import Error: {e}")
         await status_msg.edit(f"[ERR] Import Failed: {str(e)}")
 
+# --- SCHEDULER COMMANDS (FIXED FOR PERSISTENCE) ---
 @master_bot.on(events.NewMessage(pattern=r'/schedule (on|off|status)'))
 async def cmd_schedule_toggle(event):
     if event.sender_id != OWNER_ID: return
     arg = event.pattern_match.group(1).lower()
+    
     if arg == 'status':
+        # Refresh from DB
+        is_active = get_setting('scheduler_active', 'False') == 'True'
+        start_time = get_setting('scheduler_time', '10:00 AM')
+        now_ist = datetime.now(IST).strftime("%I:%M %p")
+        
         msg = (f"[TIME] **Scheduler Status (IST)**\n"
-               f"Status: {'[ON] Active' if scheduler_settings['active'] else '[OFF] Inactive'}\n"
-               f"Start: `{scheduler_settings['start_time']}`\n"
-               f"Stats Reset: `05:00 AM IST`")
+               f"━━━━━━━━━━━━━━━━━━\n"
+               f"» **Current Time:** `{now_ist}`\n"
+               f"» **Status:** {'[ON] Active' if is_active else '[OFF] Inactive'}\n"
+               f"» **Start Time:** `{start_time}`\n"
+               f"» **Stats Reset:** `05:00 AM IST`")
         return await event.reply(msg)
     
-    scheduler_settings['active'] = (arg == 'on')
+    # Save to DB
+    is_on = (arg == 'on')
+    set_setting('scheduler_active', str(is_on))
+    
+    # Update Runtime Dictionary
+    scheduler_settings['active'] = is_on
+    
     logger.info(f"[OWNER] Scheduler set to {arg}")
-    await event.reply(f"[TIME] Scheduler turned **{arg.upper()}**.")
+    await event.reply(f"[TIME] Scheduler turned **{arg.upper()}** (Saved to DB).")
 
 @master_bot.on(events.NewMessage(pattern=r'/schedule_start (.+)'))
 async def cmd_sched_start(event):
     if event.sender_id != OWNER_ID: return
     time_str = event.pattern_match.group(1).strip().upper()
     try:
+        # Validate format
         datetime.strptime(time_str, "%I:%M %p")
+        
+        # Save to DB
+        set_setting('scheduler_time', time_str)
+        
+        # Update Runtime Dictionary
         scheduler_settings['start_time'] = time_str
+        
         logger.info(f"[OWNER] Scheduler start time set to {time_str}")
-        await event.reply(f"[TIME] Start time set to: `{time_str}` (IST)")
+        await event.reply(f"[TIME] Start time set to: `{time_str}` (IST) and Saved.")
     except ValueError:
-        await event.reply("(!) Invalid Format. Use `HH:MM AM/PM`")
+        await event.reply("(!) Invalid Format. Use `HH:MM AM/PM` (e.g., `10:00 AM`)")
 
 # --- HELP MENU (Help Only) ---
 @master_bot.on(events.NewMessage(pattern='/help'))
@@ -946,36 +985,62 @@ async def cmd_help(event):
     
     await event.reply(msg)
 
-# --- SCHEDULER TASK (5 AM RESET + START ONLY) ---
+# --- ROBUST SCHEDULER TASK ---
 async def scheduler_loop():
+    logger.info("[SCHEDULER] Task started. Waiting for triggers...")
     while True:
+        # Get current time in IST
         now_ist = datetime.now(IST)
-        time_str = now_ist.strftime("%I:%M %p")
+        time_str = now_ist.strftime("%I:%M %p") # e.g., "10:00 AM"
         
         # 1. Stats Auto-Reset at 5:00 AM IST
         if now_ist.hour == 5 and now_ist.minute == 0:
             today_str = now_ist.strftime("%Y-%m-%d")
+            # Check if we already reset today to avoid double reset
             if scheduler_settings.get('last_reset') != today_str:
                 reset_daily_stats()
                 scheduler_settings['last_reset'] = today_str
-                logger.info("Executed 5 AM Stats Reset.")
+                logger.info("[MAINTENANCE] 5 AM Stats Reset Executed.")
 
-        # 2. Activity Scheduler (Start Only - IST)
+        # 2. Activity Scheduler (Start Only)
         if scheduler_settings['active']:
             if time_str == scheduler_settings['start_time']:
-                logger.info("[SCHEDULER] Triggering Auto-Start...")
+                logger.info(f"[SCHEDULER] Matched Time: {time_str}. Triggering Auto-Start...")
+                
+                count = 0
                 for uid, config in user_configs.items():
+                    # Only start if not already hunting
                     if not config['hunting']:
                         config['hunting'] = True
                         config['mode'] = 'SAFARI_INIT'
-                        # Use Auto-Enter Loop for scheduled start too
+                        count += 1
+                        # Use Auto-Enter Loop
                         asyncio.create_task(auto_enter_loop(user_clients[uid], uid))
-                await asyncio.sleep(61)
+                
+                if count > 0:
+                    logger.info(f"[SCHEDULER] Auto-Started {count} bots.")
+                    try:
+                        await master_bot.send_message(OWNER_ID, f"⏰ **Schedule Triggered**\nStarted {count} bots at {time_str}")
+                    except: pass
+                
+                # Sleep 65 seconds to ensure we don't trigger twice in the same minute
+                await asyncio.sleep(65)
         
-        await asyncio.sleep(20)
+        # Check every 10 seconds
+        await asyncio.sleep(10)
 
 # --- MAIN ---
 async def main():
+    # --- LOAD SETTINGS FROM DB (PERSISTENCE) ---
+    db_active = get_setting('scheduler_active', 'False')
+    db_time = get_setting('scheduler_time', '10:00 AM')
+    
+    scheduler_settings['active'] = (db_active == 'True')
+    scheduler_settings['start_time'] = db_time
+    
+    logger.info(f"[SYSTEM] Loaded Scheduler: Active={scheduler_settings['active']}, Time={scheduler_settings['start_time']}")
+    # -----------------------------
+
     cursor = db.cursor()
     cursor.execute("SELECT * FROM users")
     rows = cursor.fetchall()
