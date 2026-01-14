@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 # --- GLOBAL VARS ---
 user_clients = {}
 user_configs = {}
+user_tasks = {}  # NEW: Tracks the asyncio tasks to prevent "Task Destroyed" errors
 scheduler_settings = {
     'active': False,
     'start_time': "08:00 AM",
@@ -398,7 +399,12 @@ async def run_userbot(user_id, session_str):
     async def edit_handler(event):
         await process_safari_message(event)
 
-    await client.run_until_disconnected()
+    try:
+        await client.run_until_disconnected()
+    except asyncio.CancelledError:
+        logger.info(f"[STOP] Task Cancelled for {user_id}")
+    finally:
+        await client.disconnect()
 
 # ================= COMMANDS & UI =================
 
@@ -603,7 +609,8 @@ async def login(event):
                                 'stats': {'total_caught': 0, 'total_fled': 0, 'total_matched':0, 'total_shiny': 0}, 
                                 'notification_status': 0, 'group_id': 0}
         
-        asyncio.create_task(run_userbot(sender, sess))
+        task = asyncio.create_task(run_userbot(sender, sess))
+        user_tasks[sender] = task
         logger.info(f"[LOGIN] User {sender} logged in.")
         await conv.send_message("[+] **Logged in successfully.**")
 
@@ -627,6 +634,14 @@ async def cmd_logout(event):
     if uid not in user_configs: 
         return await event.reply("(!) You are not logged in.")
 
+    # 1. Cancel background task
+    if uid in user_tasks:
+        user_tasks[uid].cancel()
+        try: await user_tasks[uid]
+        except asyncio.CancelledError: pass
+        del user_tasks[uid]
+
+    # 2. Disconnect Client
     if uid in user_clients:
         try:
             await user_clients[uid].disconnect()
@@ -772,19 +787,26 @@ async def cmd_fullimport(event):
     status_msg = await event.reply("⏳ **Importing...**\nStopping active bots first...")
 
     try:
-        # 1. STOP ALL ACTIVE CLIENTS
-        active_count = len(user_clients)
-        if active_count > 0:
+        # 1. CANCEL AND STOP ALL TASKS (Fix for Task Destroyed error)
+        if user_tasks:
+            for uid, task in list(user_tasks.items()):
+                task.cancel()
+                try: await task
+                except asyncio.CancelledError: pass
+            user_tasks.clear()
+
+        # 2. DISCONNECT CLIENTS
+        if user_clients:
             for uid, client in list(user_clients.items()):
-                try:
-                    await client.disconnect()
+                try: await client.disconnect()
                 except: pass
             user_clients.clear()
             user_configs.clear()
-            logger.info(f"[IMPORT] Stopped {active_count} active clients.")
-            await status_msg.edit(f"⏳ **Importing...**\nStopped {active_count} bots.\nReading file...")
+            
+        logger.info("[IMPORT] Cleaned up old tasks.")
+        await status_msg.edit(f"⏳ **Importing...**\nCleanup done.\nReading file...")
 
-        # 2. READ FILE
+        # 3. READ FILE
         file_bytes = await reply.download_media(bytes)
         with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
             with z.open("hexabot_data.json") as f:
@@ -794,7 +816,7 @@ async def cmd_fullimport(event):
         count = 0
         connected_count = 0
         
-        # 3. LOAD DATA & RESTART
+        # 4. LOAD DATA & RESTART
         for u in users:
             cursor.execute("""INSERT OR REPLACE INTO users 
                               (user_id, session, poke_list, ball, total_matched, total_caught, total_fled, total_shiny, start_time, notification_status, group_id) 
@@ -821,12 +843,14 @@ async def cmd_fullimport(event):
                 'group_id': u['group_id']
             }
 
-            asyncio.create_task(run_userbot(u['user_id'], u['session']))
+            task = asyncio.create_task(run_userbot(u['user_id'], u['session']))
+            user_tasks[u['user_id']] = task
             connected_count += 1
             count += 1
             
-            if connected_count % 5 == 0:
-                await asyncio.sleep(1)
+            # Slower startup to prevent floods
+            if connected_count % 3 == 0:
+                await asyncio.sleep(2)
 
         db.commit()
         logger.info(f"[OWNER] Database imported {count} users. Connected {connected_count} new sessions.")
@@ -955,7 +979,10 @@ async def main():
             'notification_status': data['notification_status'], 
             'group_id': data['group_id']
         }
-        asyncio.create_task(run_userbot(uid, data['session']))
+        
+        # Track the main tasks here too
+        task = asyncio.create_task(run_userbot(uid, data['session']))
+        user_tasks[uid] = task
     
     asyncio.create_task(scheduler_loop())
     logger.info("Bot started.")
