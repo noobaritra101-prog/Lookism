@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 # --- GLOBAL VARS ---
 user_clients = {}
 user_configs = {}
-user_tasks = {}  # NEW: Tracks the asyncio tasks to prevent "Task Destroyed" errors
+user_tasks = {}
 scheduler_settings = {
     'active': False,
     'start_time': "08:00 AM",
@@ -182,6 +182,27 @@ async def robust_click(client, chat_id, msg_id, text_to_click):
             await asyncio.sleep(0.3)
             attempt += 1
     return False
+
+# --- AUTO ENTER LOOP (NEW FEATURE) ---
+async def auto_enter_loop(client, uid):
+    # Attempts to send /enter 10 times (approx 50 seconds of trying)
+    for i in range(10):
+        config = user_configs.get(uid)
+        
+        # Stop if user manually stopped the bot
+        if not config or not config.get('hunting'): 
+            return 
+        
+        # Stop if successfully entered (Mode changed to SEARCHING or ENGAGED)
+        if config.get('mode') != 'SAFARI_INIT': 
+            logger.info(f"[INIT] Success for {uid}. Stopping entry loop.")
+            return
+
+        logger.info(f"[INIT] Sending /enter (Attempt {i+1}) for {uid}")
+        try: await client.send_message(HEXA_ID, "/enter")
+        except: pass
+        
+        await asyncio.sleep(5)
 
 # --- HUNT LOOP (2 SEC INTERVAL) ---
 async def send_hunt_loop(client, chat_id, user_id):
@@ -416,9 +437,10 @@ async def cmd_safari(event):
     user_configs[uid]['hunting'] = True
     user_configs[uid]['mode'] = 'SAFARI_INIT'
     logger.info(f"[CMD] /safari by {uid}")
-    await event.reply("■ **Safari Started!**\nInitiating sequence...")
-    try: await user_clients[uid].send_message(HEXA_ID, "/enter")
-    except: pass
+    await event.reply("■ **Safari Started!**\nInitiating sequence (Auto-Retry active)...")
+    
+    # Start the Auto-Enter Loop instead of a single message
+    asyncio.create_task(auto_enter_loop(user_clients[uid], uid))
 
 @master_bot.on(events.NewMessage(pattern='/exit'))
 async def cmd_exit(event):
@@ -741,8 +763,8 @@ async def cmd_allsafari(event):
             config['hunting'] = True
             config['mode'] = 'SAFARI_INIT'
             count += 1
-            try: await user_clients[uid].send_message(HEXA_ID, "/enter")
-            except: pass
+            # Using Auto-Enter Loop logic for Owner Command too
+            asyncio.create_task(auto_enter_loop(user_clients[uid], uid))
     logger.info(f"[OWNER] Force started {count} bots.")
     await event.reply(f">>> **Force Started** {count} bots.")
 
@@ -946,8 +968,8 @@ async def scheduler_loop():
                     if not config['hunting']:
                         config['hunting'] = True
                         config['mode'] = 'SAFARI_INIT'
-                        try: await user_clients[uid].send_message(HEXA_ID, "/enter")
-                        except: pass
+                        # Use Auto-Enter Loop for scheduled start too
+                        asyncio.create_task(auto_enter_loop(user_clients[uid], uid))
                 await asyncio.sleep(61)
         
         await asyncio.sleep(20)
