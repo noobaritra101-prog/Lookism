@@ -2,12 +2,12 @@ import sqlite3
 import json
 from config import logger, user_configs, DEFAULT_LIST, DEFAULT_INTERVAL
 
-# Connect with check_same_thread=False to allow async access
+# Connect with check_same_thread=False
 conn = sqlite3.connect('hexabot.db', check_same_thread=False)
 cursor = conn.cursor()
 
 def init_db():
-    # User Data (Added 'interval' column)
+    # Added: schedule_time (TEXT) and schedule_active (INT)
     cursor.execute('''CREATE TABLE IF NOT EXISTS users 
                       (user_id INTEGER PRIMARY KEY, 
                        session TEXT, 
@@ -20,22 +20,26 @@ def init_db():
                        start_time TEXT,
                        notification_status INTEGER DEFAULT 0,
                        group_id INTEGER DEFAULT 0,
-                       interval REAL DEFAULT 2.5)''') # Added interval column
+                       interval REAL DEFAULT 2.5,
+                       schedule_time TEXT DEFAULT NULL,
+                       schedule_active INTEGER DEFAULT 0)''')
     
-    # Settings
+    # Settings table (unused now but kept for legacy compatibility)
     cursor.execute('''CREATE TABLE IF NOT EXISTS settings 
                       (key TEXT PRIMARY KEY, value TEXT)''')
     
-    # Migration check (if updating old DB)
-    try:
-        cursor.execute("ALTER TABLE users ADD COLUMN interval REAL DEFAULT 2.5")
-    except sqlite3.OperationalError:
-        pass # Column likely exists
+    # Migrations (Add columns if they don't exist from previous version)
+    try: cursor.execute("ALTER TABLE users ADD COLUMN interval REAL DEFAULT 2.5")
+    except: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN schedule_time TEXT DEFAULT NULL")
+    except: pass
+    try: cursor.execute("ALTER TABLE users ADD COLUMN schedule_active INTEGER DEFAULT 0")
+    except: pass
     
     conn.commit()
 
 def load_users():
-    """Loads users from DB into memory on startup."""
+    """Loads users and their schedules into memory."""
     cursor.execute("SELECT * FROM users")
     rows = cursor.fetchall()
     cols = [description[0] for description in cursor.description]
@@ -47,13 +51,15 @@ def load_users():
         try: current_list = json.loads(data['poke_list'])
         except: current_list = DEFAULT_LIST
         
-        # Populate memory config
         user_configs[uid] = {
             'list': current_list, 
             'ball': data['ball'], 
             'hunting': False, 
             'mode': 'STOPPED',
             'interval': data.get('interval', DEFAULT_INTERVAL),
+            # Load Schedule Data
+            'schedule_time': data.get('schedule_time'), # e.g., "10:00 AM"
+            'schedule_active': data.get('schedule_active', 0) == 1,
             'stats': {
                 'total_caught': data['total_caught'], 
                 'total_fled': data['total_fled'], 
@@ -66,6 +72,17 @@ def load_users():
         loaded_data.append(data)
     return loaded_data
 
+def update_schedule(user_id, time_str, active):
+    """Updates the schedule in DB."""
+    active_int = 1 if active else 0
+    cursor.execute("UPDATE users SET schedule_time = ?, schedule_active = ? WHERE user_id = ?", 
+                   (time_str, active_int, user_id))
+    conn.commit()
+    # Update memory
+    if user_id in user_configs:
+        user_configs[user_id]['schedule_time'] = time_str
+        user_configs[user_id]['schedule_active'] = active
+
 def update_db_interval(user_id, interval):
     cursor.execute("UPDATE users SET interval = ? WHERE user_id = ?", (interval, user_id))
     conn.commit()
@@ -77,12 +94,4 @@ def update_stat(user_id, column):
     if user_id in user_configs:
         user_configs[user_id]['stats'][column] += 1
 
-def reset_daily_stats():
-    cursor.execute("UPDATE users SET total_matched=0, total_caught=0, total_fled=0, total_shiny=0")
-    conn.commit()
-    for uid in user_configs:
-        user_configs[uid]['stats'] = {k: 0 for k in user_configs[uid]['stats']}
-    logger.info("[MAINTENANCE] Daily stats reset complete.")
-
-# Initialize immediately
 init_db()
