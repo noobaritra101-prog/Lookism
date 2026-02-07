@@ -1,8 +1,11 @@
 # config.py
 
-# ⚠️ REPLACE THESE WITH YOUR DETAILS
-BOT_TOKEN = "7613635121:AAFeMhGZzZBQYes41OQctO3QgFTquu6oLas" 
-OWNER_ID = 5716292610  # Your numeric Telegram ID
+# ⚠️ REPLACE THESE
+BOT_TOKEN = "YOUR_BOT_TOKEN_HERE" 
+OWNER_ID = 123456789 
+
+# Initial Sudo List (Owner is always sudo)
+SUDO_USERS = [OWNER_ID]
 
 # --- GAME CONSTANTS ---
 RARITY_CONFIG = {
