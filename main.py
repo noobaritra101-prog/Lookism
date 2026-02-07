@@ -15,36 +15,8 @@ import engine
 bot = telebot.TeleBot(config.BOT_TOKEN)
 
 # ==========================================
-# 🛡️ ADMIN & SYSTEM COMMANDS
+# 🛡️ SYSTEM COMMANDS
 # ==========================================
-
-@bot.message_handler(commands=['addsudo'])
-def add_sudo_user(message):
-    if message.from_user.id != config.OWNER_ID: return
-    
-    if not message.reply_to_message:
-        bot.reply_to(message, "⚠️ Reply to a user to add them as Sudo.")
-        return
-        
-    new_sudo = message.reply_to_message.from_user.id
-    database.add_sudo(new_sudo)
-    bot.reply_to(message, f"✅ User `{new_sudo}` is now an Admin.", parse_mode="Markdown")
-
-@bot.message_handler(commands=['beta'])
-def beta_mode(message):
-    # Check if user is Owner or Sudo
-    if not database.is_sudo(message.from_user.id): return
-
-    # Check if "on" is passed (Global Max)
-    if "on" in message.text.lower():
-        database.max_all_users()
-        bot.reply_to(message, "🌍 **GLOBAL BETA ACTIVATED**\nAll registered users now have max resources!", parse_mode="Markdown")
-    else:
-        # Local max for the caller
-        data = database.get_user(message.from_user.id)
-        data['gold'] = 999999999
-        for k in config.ORBS: data['inventory'][k] = 999
-        bot.reply_to(message, "🛠 **BETA MODE**: Your resources maxed.", parse_mode="Markdown")
 
 @bot.message_handler(commands=['update'])
 def update_bot(message):
@@ -58,12 +30,35 @@ def update_bot(message):
     except Exception as e:
         bot.edit_message_text(f"❌ Error: `{str(e)}`", message.chat.id, msg.message_id, parse_mode="Markdown")
 
+@bot.message_handler(commands=['beta'])
+def beta_mode(message):
+    if not database.is_sudo(message.from_user.id): return
+    if "on" in message.text.lower():
+        database.max_all_users()
+        bot.reply_to(message, "🌍 **GLOBAL BETA ACTIVATED**", parse_mode="Markdown")
+    else:
+        data = database.get_user(message.from_user.id)
+        data['gold'] = 999999999
+        for k in config.ORBS: data['inventory'][k] = 999
+        bot.reply_to(message, "🛠 **BETA MODE**: Local resources maxed.", parse_mode="Markdown")
+
+@bot.message_handler(commands=['addsudo'])
+def add_sudo_user(message):
+    if message.from_user.id != config.OWNER_ID: return
+    if not message.reply_to_message:
+        bot.reply_to(message, "⚠️ Reply to a user.")
+        return
+    new_sudo = message.reply_to_message.from_user.id
+    database.add_sudo(new_sudo)
+    bot.reply_to(message, f"✅ User `{new_sudo}` added to Sudo.", parse_mode="Markdown")
+
 # ==========================================
-# ⚔️ PVP SYSTEM (User vs User)
+# ⚔️ PVP SYSTEM (Fight)
 # ==========================================
 
 @bot.message_handler(commands=['fight'])
 def challenge_user(message):
+    # PvP works in groups mostly, so no DM restriction here usually
     if not message.reply_to_message:
         bot.reply_to(message, "⚠️ **PvP Error**: Reply to a user to fight them!")
         return
@@ -71,22 +66,18 @@ def challenge_user(message):
     p1 = message.from_user
     p2 = message.reply_to_message.from_user
 
-    if p2.bot:
-        bot.reply_to(message, "🤖 You can't fight bots (use /hunt)!")
-        return
-    if p1.id == p2.id:
-        bot.reply_to(message, "🤡 You can't fight yourself.")
-        return
+    if p2.bot: return
+    if p1.id == p2.id: return
 
-    # Check if both have active parties
+    # Check Registration
     db1 = database.get_user(p1.id)
     db2 = database.get_user(p2.id)
 
     if not db1['party'] or not db2['party']:
-        bot.reply_to(message, "⚠️ Both players need a Party! Use /start or /myparty.")
+        bot.reply_to(message, "⚠️ Both players need a Party! Use /start.")
         return
 
-    # Send Challenge Button
+    # Send Challenge
     markup = InlineKeyboardMarkup()
     markup.add(InlineKeyboardButton("✅ Accept Battle", callback_data=f"pvp_accept_{p1.id}_{p2.id}"))
     
@@ -101,31 +92,39 @@ def challenge_user(message):
     )
 
 # ==========================================
-# 🌿 PVE SYSTEM (Wild Hunt)
+# 🌿 PVE SYSTEM (Hunt)
 # ==========================================
 
 @bot.message_handler(commands=['hunt'])
 def start_hunt(message):
+    # --- PROBLEM 3 FIX: RESTRICT TO DM ---
+    if message.chat.type != "private":
+        bot_username = bot.get_me().username
+        markup = InlineKeyboardMarkup()
+        markup.add(InlineKeyboardButton("👉 Click to Hunt", url=f"https://t.me/{bot_username}?start=hunt"))
+        bot.reply_to(message, "❌ **Hunting is allowed in DMs only!**", reply_markup=markup)
+        return
+
     user_id = message.from_user.id
     user_data = database.get_user(user_id)
     
     if not user_data['party']:
-        bot.reply_to(message, "⚠️ No party found. Use /start.")
+        bot.reply_to(message, "⚠️ You need a partner first! Use /start.")
         return
 
-    # Auto-heal leader check
+    # Auto-heal leader for gameplay flow
     active_pet = user_data['party'][0]
     if active_pet['curr_hp'] <= 0: active_pet['curr_hp'] = active_pet['max_hp']
 
     enemy = engine.generate_wild_monster()
     
-    # Setup PvE Battle
+    # Create Battle Session
     battle_data = {
         "mode": "pve",
         "enemy": enemy,
         "player": active_pet,
         "p1_name": message.from_user.first_name,
-        "p1_pet": active_pet, # Alias for renderer compatibility
+        "p1_pet": active_pet,
         "logs": ["Encounter started!", "What will you do?"],
         "active": True
     }
@@ -145,7 +144,13 @@ def start_hunt(message):
 @bot.message_handler(commands=['start'])
 def send_welcome(message):
     user_id = message.from_user.id
-    database.get_user(user_id)
+    user_data = database.get_user(user_id)
+    
+    # --- PROBLEM 2 FIX: DON'T SHOW SELECTION IF ALREADY REGISTERED ---
+    if user_data['party']:
+        bot.send_message(message.chat.id, f"👋 **Welcome back, {message.from_user.first_name}!**\n\nYour party is healthy.\nUse /hunt to adventure or /fight to duel.", parse_mode="Markdown")
+        return
+
     text = f"👋 **Welcome, {message.from_user.first_name}!**\nChoose your partner:"
     markup = InlineKeyboardMarkup()
     for key, data in config.STARTERS.items():
@@ -195,7 +200,7 @@ def show_beasts(message):
     bot.send_message(message.chat.id, text, parse_mode="Markdown")
 
 # ==========================================
-# ⚡ CALLBACK HANDLER (THE BRAIN)
+# ⚡ CALLBACK HANDLER
 # ==========================================
 
 @bot.callback_query_handler(func=lambda call: True)
@@ -211,26 +216,25 @@ def callback_handler(call):
         defender_id = int(parts[3])
 
         if user_id != defender_id:
-            bot.answer_callback_query(call.id, "❌ This challenge is not for you!", show_alert=True)
+            bot.answer_callback_query(call.id, "❌ Not for you!", show_alert=True)
             return
 
-        # Setup PvP Battle
         p1_data = database.get_user(challenger_id)
         p2_data = database.get_user(defender_id)
         
-        # Heal both active pets
+        # Heal active pets
         p1_data['party'][0]['curr_hp'] = p1_data['party'][0]['max_hp']
         p2_data['party'][0]['curr_hp'] = p2_data['party'][0]['max_hp']
 
-        # Determine Turn
         first_turn = random.choice([challenger_id, defender_id])
         first_name = "Challenger" if first_turn == challenger_id else "Defender"
 
+        # PROBLEM 4 FIX: Ensure IDs and structure match engine expectations
         battle_data = {
             "mode": "pvp",
             "p1_id": challenger_id,
             "p2_id": defender_id,
-            "p1_name": "Challenger",
+            "p1_name": "Challenger", 
             "p2_name": "Defender",
             "p1_pet": p1_data['party'][0],
             "p2_pet": p2_data['party'][0],
@@ -239,53 +243,59 @@ def callback_handler(call):
             "logs": ["Battle Accepted!", f"{first_name} goes first!"],
             "active": True
         }
-        database.create_battle(challenger_id, battle_data) 
+        database.create_battle(challenger_id, battle_data) # Saves to both IDs in DB
         
         text = engine.render_battle_board(battle_data)
         bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle_data), parse_mode="Markdown")
         return
 
-    # --- MAIN BATTLE LOGIC ---
+    # --- BATTLE HANDLING ---
     battle = database.get_battle(user_id)
     if battle and battle['active']:
         
-        # A. ATTACK BUTTON
+        # 1. ATTACK
         if action.startswith("atk_"):
             
-            # 1. PVP LOGIC
+            # --- PVP LOGIC ---
             if battle['mode'] == 'pvp':
                 if battle['turn'] != user_id:
                     bot.answer_callback_query(call.id, "⏳ Not your turn!", show_alert=True)
                     return
                 
-                # Identify self vs opponent
+                # Determine Attacker and Defender objects based on ID
                 if user_id == battle['p1_id']:
-                    me, opp = battle['p1_pet'], battle['p2_pet']
-                    my_name, next_name = battle['p1_name'], battle['p2_name']
+                    attacker = battle['p1_pet']
+                    defender = battle['p2_pet']
+                    att_name = battle['p1_name']
+                    def_name = battle['p2_name']
                     next_turn = battle['p2_id']
+                    next_name = battle['p2_name']
                 else:
-                    me, opp = battle['p2_pet'], battle['p1_pet']
-                    my_name, next_name = battle['p2_name'], battle['p1_name']
+                    attacker = battle['p2_pet']
+                    defender = battle['p1_pet']
+                    att_name = battle['p2_name']
+                    def_name = battle['p1_name']
                     next_turn = battle['p1_id']
+                    next_name = battle['p1_name']
 
-                # Calculate Move
+                # Attack Calculation
                 move_idx = int(action.split("_")[1])
-                moves = me.get('moves', ["Hit"])
+                moves = attacker.get('moves', ["Hit"])
                 move = moves[move_idx] if move_idx < len(moves) else "Hit"
                 
                 dmg = random.randint(10, 25)
-                opp['curr_hp'] -= dmg
-                battle['logs'].append(f"{my_name} used {move}! -{dmg}")
-                
+                defender['curr_hp'] -= dmg
+                battle['logs'].append(f"{att_name} used {move}! -{dmg}")
+
                 # Check Win
-                if opp['curr_hp'] <= 0:
-                    opp['curr_hp'] = 0
+                if defender['curr_hp'] <= 0:
+                    defender['curr_hp'] = 0
                     battle['active'] = False
-                    bot.edit_message_text(f"🏆 **{my_name} WINS!**\nOpponent fainted.\n♻️ Both healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                    bot.edit_message_text(f"🏆 **{att_name} WINS!**\n{def_name} fainted.\n♻️ Both healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
                     database.end_battle(user_id)
                     return
                 
-                # Switch Turn
+                # Swap Turn
                 battle['turn'] = next_turn
                 battle['turn_name'] = next_name
                 
@@ -293,9 +303,8 @@ def callback_handler(call):
                 bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle), parse_mode="Markdown")
                 return
 
-            # 2. PVE LOGIC (Wild)
+            # --- PVE LOGIC (Wild) ---
             else:
-                # Player Hit
                 move_idx = int(action.split("_")[1])
                 moves = battle['player'].get('moves', ["Hit"])
                 move = moves[move_idx] if move_idx < len(moves) else "Hit"
@@ -304,16 +313,15 @@ def callback_handler(call):
                 battle['enemy']['curr_hp'] -= dmg
                 battle['logs'].append(f"Used {move}! -{dmg}")
                 
-                # Animation (Hide buttons)
+                # Hide buttons (Animation)
                 temp_text = engine.render_battle_board(battle)
                 bot.edit_message_text(temp_text, call.message.chat.id, call.message.message_id, reply_markup=None, parse_mode="Markdown")
 
-                # Check Win
                 if battle['enemy']['curr_hp'] <= 0:
                     battle['active'] = False
                     user_data['gold'] += 100
-                    for p in user_data['party']: p['curr_hp'] = p['max_hp'] # Heal
-                    bot.edit_message_text(f"🏆 **VICTORY!**\nWild beast defeated!\n♻️ Party Healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                    for p in user_data['party']: p['curr_hp'] = p['max_hp']
+                    bot.edit_message_text(f"🏆 **VICTORY!**\nDefeated {battle['enemy']['name']}\n💰 +100 Gold", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
                     database.end_battle(user_id)
                     return
 
@@ -321,13 +329,12 @@ def callback_handler(call):
                 time.sleep(1.2)
                 e_dmg = random.randint(5, 15)
                 battle['player']['curr_hp'] -= e_dmg
-                battle['logs'].append(f"Enemy attacked! -{e_dmg}")
+                battle['logs'].append(f"Enemy hit you! -{e_dmg}")
 
-                # Check Loss
                 if battle['player']['curr_hp'] <= 0:
                     battle['active'] = False
                     for p in user_data['party']: p['curr_hp'] = p['max_hp']
-                    bot.edit_message_text("💀 **DEFEAT...**\n♻️ Party Healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                    bot.edit_message_text("💀 **DEFEAT...**\nYour beast fainted.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
                     database.end_battle(user_id)
                     return
 
@@ -335,12 +342,35 @@ def callback_handler(call):
                 bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle), parse_mode="Markdown")
                 return
 
-        # B. BAG / CATCH (PvE ONLY)
-        elif action == "act_bag":
+        # 2. SWITCHING (PvE Only)
+        elif action == "act_switch":
             if battle['mode'] == 'pvp':
-                bot.answer_callback_query(call.id, "❌ Items disabled in PvP!")
+                bot.answer_callback_query(call.id, "❌ No switching in PvP!")
                 return
+            markup = InlineKeyboardMarkup()
+            for i, p in enumerate(user_data['party']):
+                if p['curr_hp'] > 0:
+                    markup.add(InlineKeyboardButton(f"{p['name']} ({int(p['curr_hp'])} HP)", callback_data=f"doswap_{i}"))
+            markup.add(InlineKeyboardButton("🔙 Back", callback_data="back_to_fight"))
+            bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=markup)
 
+        elif action.startswith("doswap_"):
+            idx = int(action.split("_")[1])
+            battle['player'] = user_data['party'][idx]
+            battle['p1_pet'] = battle['player'] # Sync Alias
+            battle['logs'].append(f"Go! {battle['player']['name']}!")
+            
+            # Penalty
+            e_dmg = random.randint(5, 10)
+            battle['player']['curr_hp'] -= e_dmg
+            battle['logs'].append(f"Enemy hit incoming beast! -{e_dmg}")
+            
+            text = engine.render_battle_board(battle)
+            bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle), parse_mode="Markdown")
+
+        # 3. BAG & CATCH (PvE Only)
+        elif action == "act_bag":
+            if battle['mode'] == 'pvp': return
             markup = InlineKeyboardMarkup()
             for k, v in user_data['inventory'].items():
                 if "orb" in k and v > 0:
@@ -349,8 +379,6 @@ def callback_handler(call):
             bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=markup)
 
         elif action.startswith("useorb_"):
-            # (Keep existing Orb logic here...)
-            # For brevity, reusing the core catch logic from previous step:
             orb_key = action.replace("useorb_", "")
             if user_data['inventory'].get(orb_key, 0) > 0:
                 user_data['inventory'][orb_key] -= 1
@@ -368,8 +396,9 @@ def callback_handler(call):
                     else:
                         user_data['box'].append(battle['enemy'])
                         dest = "Storage"
+                    
                     for p in user_data['party']: p['curr_hp'] = p['max_hp']
-                    bot.edit_message_text(f"✨ **GOTCHA!**\nCaught {battle['enemy']['name']}!\nSent to {dest}.\n♻️ Party Healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                    bot.edit_message_text(f"✨ **GOTCHA!**\nCaught {battle['enemy']['name']}!\nSent to {dest}.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
                     database.end_battle(user_id)
                 else:
                     battle['logs'].append("Orb failed!")
@@ -389,14 +418,14 @@ def callback_handler(call):
             else:
                 bot.edit_message_text("🏃 Escaped!", call.message.chat.id, call.message.message_id)
 
-    # --- PVE START (FROM /hunt) ---
+    # --- PVE CONFIRM ---
     if action == "confirm_fight":
         battle = database.get_battle(user_id)
         if battle:
             text = engine.render_battle_board(battle)
             bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle), parse_mode="Markdown")
 
-    # --- STARTER ---
+    # --- START ---
     elif action.startswith("start_"):
         if user_data['party']: return
         key = action.replace("start_", "")
@@ -404,7 +433,7 @@ def callback_handler(call):
             starter = config.STARTERS[key]
             new_pet = {"name": starter['name'], "element": starter['element'], "rarity": "Common", "level": 5, "max_hp": 100, "curr_hp": 100, "moves": starter['moves']}
             user_data['party'].append(new_pet)
-            bot.edit_message_text(f"✅ You chose **{starter['name']}**!", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+            bot.edit_message_text(f"✅ You chose **{starter['name']}**!\nUse /hunt to start.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
 
     # --- SHOP ---
     elif action.startswith("buy_"):
