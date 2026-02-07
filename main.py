@@ -1,4 +1,3 @@
-# main.py
 import telebot
 import random
 import os
@@ -58,6 +57,7 @@ def send_welcome(message):
     text = f"👋 **Welcome, {message.from_user.first_name}!**\nChoose your partner:"
     markup = InlineKeyboardMarkup()
     for key, data in config.STARTERS.items():
+        # The callback data will look like "start_fire_slime"
         markup.add(InlineKeyboardButton(data['name'], callback_data=f"start_{key}"))
     bot.send_message(message.chat.id, text, reply_markup=markup, parse_mode="Markdown")
 
@@ -119,7 +119,7 @@ def beta_mode(message):
     bot.reply_to(message, "🛠 **BETA MODE**: Resources Maxed.", parse_mode="Markdown")
 
 # ==========================================
-# ⚡ CALLBACK HANDLER
+# ⚡ CALLBACK HANDLER (THE BRAIN)
 # ==========================================
 
 @bot.callback_query_handler(func=lambda call: True)
@@ -128,30 +128,57 @@ def callback_handler(call):
     user_data = database.get_user(user_id)
     action = call.data
 
-    # --- STARTER ---
+    # --- STARTER SELECTION (FIXED) ---
     if action.startswith("start_"):
-        if user_data['team']: return
-        key = action.split("_")[1]
-        starter = config.STARTERS[key]
-        new_pet = {"name": starter['name'], "element": starter['element'], "rarity": "Common", "level": 5, "max_hp": 100, "curr_hp": 100, "moves": starter['moves']}
-        user_data['team'].append(new_pet)
-        bot.edit_message_text(f"✅ You chose **{starter['name']}**!", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+        if user_data['team']: 
+            bot.answer_callback_query(call.id, "❌ You already have a partner!", show_alert=True)
+            return
 
-    # --- SHOP ---
+        # FIXED LINE: We use replace() instead of split()
+        # This turns "start_fire_slime" into "fire_slime" correctly
+        key = action.replace("start_", "")
+
+        if key in config.STARTERS:
+            starter = config.STARTERS[key]
+            new_pet = {
+                "name": starter['name'], 
+                "element": starter['element'], 
+                "rarity": "Common", 
+                "level": 5, 
+                "max_hp": 100, 
+                "curr_hp": 100, 
+                "moves": starter['moves']
+            }
+            user_data['team'].append(new_pet)
+            
+            bot.edit_message_text(
+                f"✅ You chose **{starter['name']}**!\n"
+                f"Element: {starter['element']}\n\n"
+                "Use /hunt to start battling!", 
+                call.message.chat.id, 
+                call.message.message_id, 
+                parse_mode="Markdown"
+            )
+        return # Stop processing other checks
+
+    # --- SHOP BUYING ---
     elif action.startswith("buy_"):
-        item = action.split("_")[1]
-        price = config.ORBS[item]['price']
-        if user_data['gold'] >= price:
-            user_data['gold'] -= price
-            user_data['inventory'][item] = user_data['inventory'].get(item, 0) + 1
-            bot.answer_callback_query(call.id, f"Bought {config.ORBS[item]['name']}!")
-            # Refresh Shop UI
-            markup = InlineKeyboardMarkup()
-            for k, v in config.ORBS.items():
-                markup.add(InlineKeyboardButton(f"{v['name']} - {v['price']}G", callback_data=f"buy_{k}"))
-            bot.edit_message_text(f"🛒 **SHOP**\nGold: {user_data['gold']} G\n\nTap to buy:", call.message.chat.id, call.message.message_id, reply_markup=markup, parse_mode="Markdown")
-        else:
-            bot.answer_callback_query(call.id, "Not enough gold!", show_alert=True)
+        item = action.split("_", 1)[1] # Split only on first underscore
+        if item in config.ORBS:
+            price = config.ORBS[item]['price']
+            if user_data['gold'] >= price:
+                user_data['gold'] -= price
+                user_data['inventory'][item] = user_data['inventory'].get(item, 0) + 1
+                bot.answer_callback_query(call.id, f"Bought {config.ORBS[item]['name']}!")
+                
+                # Refresh Shop UI
+                markup = InlineKeyboardMarkup()
+                for k, v in config.ORBS.items():
+                    markup.add(InlineKeyboardButton(f"{v['name']} - {v['price']}G", callback_data=f"buy_{k}"))
+                bot.edit_message_text(f"🛒 **SHOP**\nGold: {user_data['gold']} G\n\nTap to buy:", call.message.chat.id, call.message.message_id, reply_markup=markup, parse_mode="Markdown")
+            else:
+                bot.answer_callback_query(call.id, "Not enough gold!", show_alert=True)
+        return
 
     # --- BATTLE LOGIC ---
     battle = database.get_battle(user_id)
@@ -173,6 +200,7 @@ def callback_handler(call):
                 battle['active'] = False
                 user_data['gold'] += 100
                 bot.edit_message_text("🏆 **VICTORY!**\n+100 Gold", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                database.end_battle(user_id)
                 return
 
             # Enemy Attacks Back
@@ -185,6 +213,7 @@ def callback_handler(call):
                 battle['player']['curr_hp'] = 0
                 battle['active'] = False
                 bot.edit_message_text("💀 **DEFEAT...**\nYou blacked out.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                database.end_battle(user_id)
                 return
 
             # Refresh
@@ -207,27 +236,33 @@ def callback_handler(call):
         # 4. Use Orb (Catch)
         elif action.startswith("useorb_"):
             orb_key = action.split("_")[1]
-            user_data['inventory'][orb_key] -= 1
-            if user_data['inventory'][orb_key] == 0: del user_data['inventory'][orb_key]
-            
-            # Catch Math
-            base = config.RARITY_CONFIG[battle['enemy']['rarity']]['catch_rate']
-            chance = (base * config.ORBS[orb_key]['power']) + 20
-            
-            if random.uniform(0, 100) <= chance:
-                battle['active'] = False
-                user_data['team'].append(battle['enemy'])
-                bot.edit_message_text(f"✨ **GOTCHA!**\nYou caught {battle['enemy']['name']}!", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+            if user_data['inventory'].get(orb_key, 0) > 0:
+                user_data['inventory'][orb_key] -= 1
+                if user_data['inventory'][orb_key] == 0: del user_data['inventory'][orb_key]
+                
+                # Catch Math
+                base = config.RARITY_CONFIG[battle['enemy']['rarity']]['catch_rate']
+                chance = (base * config.ORBS[orb_key]['power']) + 20
+                
+                if random.uniform(0, 100) <= chance:
+                    battle['active'] = False
+                    user_data['team'].append(battle['enemy'])
+                    bot.edit_message_text(f"✨ **GOTCHA!**\nYou caught {battle['enemy']['name']}!", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                    database.end_battle(user_id)
+                else:
+                    battle['logs'].append(f"Orb broke!")
+                    text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
+                    bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle['player']), parse_mode="Markdown")
             else:
-                battle['logs'].append(f"Orb broke!")
-                text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
-                bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle['player']), parse_mode="Markdown")
+                bot.answer_callback_query(call.id, "You don't have that orb!", show_alert=True)
         
         # 5. Run
         elif action == "act_run":
             battle['active'] = False
+            database.end_battle(user_id)
             bot.edit_message_text("🏃 You ran away safely.", call.message.chat.id, call.message.message_id)
 
 # --- START ---
 print("Bot is running...")
 bot.infinity_polling()
+                                  
