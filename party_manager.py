@@ -36,7 +36,7 @@ def render_party_ui(user_data):
 # ==========================================
 # 2. COMMAND HANDLER (/myparty)
 # ==========================================
-@bot.message_handler(commands=['myparty'])
+
 def manage_party_command(message):
     user_id = message.from_user.id
     user_data = database.get_user(user_id)
@@ -51,7 +51,7 @@ def manage_party_command(message):
 # ==========================================
 # 3. CALLBACK HANDLER (Button Clicks)
 # ==========================================
-@bot.callback_query_handler(func=lambda call: call.data.startswith('party_'))
+
 def handle_party_callbacks(call):
     # 1. Stop the loading animation immediately
     bot.answer_callback_query(call.id)
