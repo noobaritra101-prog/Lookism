@@ -20,29 +20,27 @@ def render_pvp_board(battle):
     p1_bar = generate_hp_bar(p1['curr_hp'], p1['max_hp'])
     p2_bar = generate_hp_bar(p2['curr_hp'], p2['max_hp'])
     
-    # PvP Layout
+    # EXACT LAYOUT REQUESTED
     text = (
         f"━━━━━━━━━━━━━━━━━━\n"
         f"⚔️ **{battle['p1_name']} VS {battle['p2_name']}**\n"
         f"━━━━━━━━━━━━━━━━━━\n"
-        f"📝 *Log:*\n"
+        f"📝 **Log:**\n"
         f"▫️ {logs[0]}\n"
         f"▫️ {logs[1]}\n\n"
         
-        f"🔴 **{battle['p2_name']}**: {p2['name']}\n"
-        f"❤️ HP: {p2_bar} {int(p2['curr_hp'])}/{int(p2['max_hp'])}\n\n"
-        
-        f"🔵 **{battle['p1_name']}**: {p1['name']}\n"
+        f"🔴 **{battle['p1_name']}**: {p1['name']}\n"
         f"❤️ HP: {p1_bar} {int(p1['curr_hp'])}/{int(p1['max_hp'])}\n\n"
         
-        f"⏳ **Waiting for {battle['turn_name']}...**"
+        f"🔵 **{battle['p2_name']}**: {p2['name']}\n"
+        f"❤️ HP: {p2_bar} {int(p2['curr_hp'])}/{int(p2['max_hp'])}\n\n"
+        
+        f"↪️ **Current turn - {battle['turn_name']}**"
     )
     return text
 
 def get_pvp_markup(battle):
-    # Only show buttons if it is the turn of the player viewing?
-    # Actually, we show buttons to everyone, but main logic blocks clicks.
-    
+    # Determine active pet based on whose turn it is
     if battle['turn'] == battle['p1_id']:
         active_pet = battle['p1_pet']
     else:
@@ -122,20 +120,30 @@ def start_battle(call, bot):
     p1_data['party'][0]['curr_hp'] = p1_data['party'][0]['max_hp']
     p2_data['party'][0]['curr_hp'] = p2_data['party'][0]['max_hp']
 
+    # Get Real Names (Not just "Challenger")
+    # We fetch name from the callback user for Defender, but need API for Challenger if we want exact current name.
+    # For now, we store generic names or you can pass names via database if you stored them.
+    # We will use "Challenger" and "Defender" as keys, but update turn name dynamically.
+    
     first_turn = random.choice([challenger_id, defender_id])
-    first_name = "Challenger" if first_turn == challenger_id else "Defender"
+    
+    # Simplified names for the UI
+    p1_name = "Challenger" # You can store real names in DB.py if you want
+    p2_name = "Defender"   # or pass them in the initial /fight command arguments
+    
+    turn_name = p1_name if first_turn == challenger_id else p2_name
 
     battle_data = {
         "mode": "pvp",
         "p1_id": challenger_id,
         "p2_id": defender_id,
-        "p1_name": "Challenger",
-        "p2_name": "Defender",
+        "p1_name": p1_name,
+        "p2_name": p2_name,
         "p1_pet": p1_data['party'][0],
         "p2_pet": p2_data['party'][0],
         "turn": first_turn,
-        "turn_name": first_name,
-        "logs": ["Battle Accepted!", f"{first_name} goes first!"],
+        "turn_name": turn_name,
+        "logs": ["Battle Accepted!", f"{turn_name} goes first!"],
         "active": True
     }
     database.create_battle(challenger_id, battle_data)
