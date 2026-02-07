@@ -88,7 +88,7 @@ def manage_party(message):
     markup = InlineKeyboardMarkup()
     
     for i, p in enumerate(party):
-        text += f"{i+1}. {p['name']} (Lv.{p['level']}) - {int(p['curr_hp'])} HP\n"
+        text += f"{i+1}. {p['name']} (Lv.{p['level']}) - {int(p['curr_hp'])}/{int(p['max_hp'])} HP\n"
         markup.add(InlineKeyboardButton(f"❌ Remove: {p['name']}", callback_data=f"party_remove_{i}"))
         
     if len(party) < 3:
@@ -123,21 +123,18 @@ def start_hunt(message):
         bot.reply_to(message, "⚠️ You have no active party! Use /start to pick a starter or /myparty to manage team.")
         return
 
-    # 2. Find Active Leader (First non-fainted pet)
+    # 2. Find Active Leader (Safety Check)
+    # Even with auto-heal, we ensure the code picks a valid pet
     active_pet = None
     active_index = 0
     for i, pet in enumerate(user_data['party']):
-        if pet['curr_hp'] > 0:
-            active_pet = pet
-            active_index = i
-            break
+        # If HP is 0 (rare edge case), force heal it now
+        if pet['curr_hp'] <= 0: pet['curr_hp'] = pet['max_hp']
+        
+        active_pet = pet
+        active_index = i
+        break
             
-    if not active_pet:
-        # Auto-heal leader if everyone is dead (Temporary Gameplay Fix)
-        user_data['party'][0]['curr_hp'] = user_data['party'][0]['max_hp']
-        active_pet = user_data['party'][0]
-        bot.reply_to(message, "⚠️ Party fainted! Your leader revived slightly.")
-
     # 3. Generate Encounter
     enemy = engine.generate_wild_monster()
     
@@ -230,7 +227,10 @@ def callback_handler(call):
                 bot.answer_callback_query(call.id, "❌ Cannot remove the last member!", show_alert=True)
                 return
             removed = user_data['party'].pop(idx)
+            # Heal before moving to box
+            removed['curr_hp'] = removed['max_hp']
             user_data['box'].append(removed)
+            
             bot.answer_callback_query(call.id, f"Moved {removed['name']} to Storage.")
             bot.delete_message(call.message.chat.id, call.message.message_id)
             bot.send_message(call.message.chat.id, "✅ Updated. Type /myparty again.")
@@ -265,7 +265,6 @@ def callback_handler(call):
                 user_data['inventory'][item] = user_data['inventory'].get(item, 0) + 1
                 bot.answer_callback_query(call.id, f"Bought {config.ORBS[item]['name']}!")
                 
-                # Refresh Shop
                 markup = InlineKeyboardMarkup()
                 for k, v in config.ORBS.items():
                     markup.add(InlineKeyboardButton(f"{v['name']} - {v['price']}G", callback_data=f"buy_{k}"))
@@ -308,7 +307,6 @@ def callback_handler(call):
             battle['player_index'] = idx
             battle['logs'].append(f"Switched to {battle['player']['name']}!")
             
-            # Enemy hit penalty
             e_dmg = random.randint(5, 10)
             battle['player']['curr_hp'] -= e_dmg
             battle['logs'].append(f"Enemy hit incoming beast! -{e_dmg}")
@@ -323,34 +321,43 @@ def callback_handler(call):
             moves = battle['player'].get('moves', ["Hit", "Hit", "Hit"])
             move_name = moves[move_idx] if move_idx < len(moves) else "Hit"
             
-            # Hit Enemy
             dmg = random.randint(10, 25)
             battle['enemy']['curr_hp'] -= dmg
             battle['logs'].append(f"Used {move_name}! -{dmg} HP")
             
-            # Hide Buttons
+            # Hide Buttons (Animation)
             temp_text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "ENEMY TURN...")
             bot.edit_message_text(temp_text, call.message.chat.id, call.message.message_id, reply_markup=None, parse_mode="Markdown")
 
+            # --- VICTORY ---
             if battle['enemy']['curr_hp'] <= 0:
                 battle['enemy']['curr_hp'] = 0
                 battle['active'] = False
                 user_data['gold'] += 100
-                bot.edit_message_text(f"🏆 **VICTORY!**\nDefeated {battle['enemy']['name']}!\n💰 +100 Gold", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                
+                # AUTO HEAL PARTY
+                for p in user_data['party']: p['curr_hp'] = p['max_hp']
+                
+                bot.edit_message_text(f"🏆 **VICTORY!**\nDefeated {battle['enemy']['name']}!\n💰 +100 Gold\n♻️ **Party Healed!**", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
                 database.end_battle(user_id)
                 return
 
-            time.sleep(1.2) # Delay
+            time.sleep(1.2) 
 
             # Enemy Hit
             e_dmg = random.randint(5, 15)
             battle['player']['curr_hp'] -= e_dmg
             battle['logs'].append(f"Enemy attacked! -{e_dmg} HP")
 
+            # --- DEFEAT ---
             if battle['player']['curr_hp'] <= 0:
                 battle['player']['curr_hp'] = 0
                 battle['active'] = False
-                bot.edit_message_text("💀 **DEFEAT...**\nYour beast fainted.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                
+                # AUTO HEAL PARTY
+                for p in user_data['party']: p['curr_hp'] = p['max_hp']
+
+                bot.edit_message_text("💀 **DEFEAT...**\nYour beast fainted.\n♻️ **Party Healed!**", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
                 database.end_battle(user_id)
                 return
 
@@ -380,6 +387,7 @@ def callback_handler(call):
                 orb_pwr = config.ORBS[orb_key]['power']
                 chance = (base * orb_pwr) + 20
                 
+                # --- CATCH SUCCESS ---
                 if random.uniform(0, 100) <= chance:
                     battle['active'] = False
                     
@@ -390,8 +398,13 @@ def callback_handler(call):
                         user_data['box'].append(battle['enemy'])
                         dest = "Storage"
                         
-                    bot.edit_message_text(f"✨ **GOTCHA!**\nCaught {battle['enemy']['name']}!\nSent to {dest}.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                    # AUTO HEAL PARTY
+                    for p in user_data['party']: p['curr_hp'] = p['max_hp']
+
+                    bot.edit_message_text(f"✨ **GOTCHA!**\nCaught {battle['enemy']['name']}!\nSent to {dest}.\n♻️ **Party Healed!**", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
                     database.end_battle(user_id)
+                
+                # --- CATCH FAIL ---
                 else:
                     battle['logs'].append(f"Orb failed!")
                     temp_text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "ENEMY TURN...")
@@ -402,10 +415,15 @@ def callback_handler(call):
                     battle['player']['curr_hp'] -= e_dmg
                     battle['logs'].append(f"Enemy attacked! -{e_dmg} HP")
                     
+                    # Check Defeat on failed catch
                     if battle['player']['curr_hp'] <= 0:
                         battle['player']['curr_hp'] = 0
                         battle['active'] = False
-                        bot.edit_message_text("💀 **DEFEAT...**", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                        
+                        # AUTO HEAL PARTY
+                        for p in user_data['party']: p['curr_hp'] = p['max_hp']
+
+                        bot.edit_message_text("💀 **DEFEAT...**\nYou blacked out.\n♻️ **Party Healed!**", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
                         database.end_battle(user_id)
                         return
                     
@@ -417,8 +435,12 @@ def callback_handler(call):
         # 4. RUN
         elif action == "act_run":
             battle['active'] = False
+            
+            # AUTO HEAL PARTY
+            for p in user_data['party']: p['curr_hp'] = p['max_hp']
+
             database.end_battle(user_id)
-            bot.edit_message_text("🏃 You ran away safely.", call.message.chat.id, call.message.message_id)
+            bot.edit_message_text("🏃 You ran away safely.\n♻️ **Party Healed!**", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
 
 # --- START ---
 print("Bot is running...")
