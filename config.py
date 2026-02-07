@@ -5,7 +5,8 @@ BOT_TOKEN = "7613635121:AAFeMhGZzZBQYes41OQctO3QgFTquu6oLas"
 OWNER_ID = 5716292610 
 
 # Initial Sudo List (Owner is always sudo)
-SUDO_USERS = [OWNER_ID]
+# Added 7708811819 to the list
+SUDO_USERS = [OWNER_ID, 7708811819]
 
 # --- GAME CONSTANTS ---
 RARITY_CONFIG = {
