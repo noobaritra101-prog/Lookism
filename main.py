@@ -9,8 +9,8 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 # Import our modular files
 import config
 import database
-import engine       # Handles PvE (Wild Hunt)
-import pvp_manager  # Handles PvP (Multiplayer)
+import engine       # Handles PvE (Wild Hunt) Rendering & Utils
+import pvp_manager  # Handles PvP (Multiplayer) Logic & Rendering
 
 # Initialize Bot
 bot = telebot.TeleBot(config.BOT_TOKEN)
@@ -58,7 +58,6 @@ def beta_mode(message):
         database.max_all_users()
         bot.reply_to(message, "🌍 **GLOBAL BETA ACTIVATED**\nAll users have max resources!", parse_mode="Markdown")
     else:
-        # Local Max
         data = database.get_user(message.from_user.id)
         data['gold'] = 999999999
         for k in config.ORBS: data['inventory'][k] = 999
@@ -183,9 +182,17 @@ def manage_party(message):
 def show_beasts(message):
     user_data = database.get_user(message.from_user.id)
     box = user_data['box']
-    text = f"📦 **STORAGE ({len(box)})**\n\n"
-    for p in box:
-        text += f"▪️ {p['name']} ({p['rarity']}) - Lv.{p['level']}\n"
+    
+    if not box:
+        bot.reply_to(message, "📦 **Storage is empty.**\nUse /hunt to catch monsters!")
+        return
+
+    text = f"📦 **BEAST STORAGE ({len(box)})**\n\n"
+    # Formatting the list beautifully
+    for i, p in enumerate(box):
+        # Example: 1. Fire Slime [Rare] (Lv. 5)
+        text += f"▪️ {i+1}. **{p['name']}** [{p['rarity']}] - Lv.{p['level']}\n"
+        
     bot.send_message(message.chat.id, text, parse_mode="Markdown")
 
 # ==========================================
@@ -199,9 +206,19 @@ def callback_router(call):
     action = call.data
 
     # --- ROUTE 1: PVP ACTIONS ---
+    # These callback headers must match what is in pvp_manager.py
     if action.startswith("pvp_"):
         if "accept" in action:
             pvp_manager.start_battle(call, bot)
+        elif "switch_menu" in action:
+            battle = database.get_battle(user_id)
+            if battle: pvp_manager.handle_switch_menu(call, bot, battle)
+        elif "doswap_" in action:
+            battle = database.get_battle(user_id)
+            if battle: pvp_manager.handle_swap(call, bot, battle)
+        elif "back" in action:
+            battle = database.get_battle(user_id)
+            if battle: pvp_manager.handle_back_to_fight(call, bot, battle)
         elif "surrender" in action:
             battle = database.get_battle(user_id)
             if battle: pvp_manager.handle_surrender(call, bot, battle)
@@ -214,7 +231,7 @@ def callback_router(call):
         
         # A. ATTACKS (Shared trigger 'atk_')
         if action.startswith("atk_"):
-            if battle['mode'] == 'pvp':
+            if battle.get('mode') == 'pvp':
                 # Send to PvP Manager
                 pvp_manager.handle_turn(call, bot, battle)
             else:
@@ -224,7 +241,7 @@ def callback_router(call):
 
         # B. PVE SPECIFIC ACTIONS (Bag, Switch, Run)
         # These buttons only exist in PvE mode
-        if battle['mode'] == 'pve':
+        if battle.get('mode') == 'pve':
             if action == "act_bag":
                 markup = InlineKeyboardMarkup()
                 for k, v in user_data['inventory'].items():
@@ -233,6 +250,24 @@ def callback_router(call):
                 markup.add(InlineKeyboardButton("🔙 Back", callback_data="back_to_fight"))
                 bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=markup)
             
+            elif action == "act_switch":
+                # PvE Switch Logic (Simple version: swap leader)
+                markup = InlineKeyboardMarkup()
+                for i, p in enumerate(user_data['party']):
+                    if p['curr_hp'] > 0:
+                         markup.add(InlineKeyboardButton(f"{p['name']} ({int(p['curr_hp'])} HP)", callback_data=f"pveswap_{i}"))
+                markup.add(InlineKeyboardButton("🔙 Back", callback_data="back_to_fight"))
+                bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=markup)
+
+            elif action.startswith("pveswap_"):
+                idx = int(action.split("_")[1])
+                # In PvE structure, 'player' key holds active pet.
+                # Ideally, you'd track index, but for simple PvE, we swap dicts
+                battle['player'] = user_data['party'][idx]
+                battle['logs'].append(f"Switched to {battle['player']['name']}!")
+                text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
+                bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle['player']), parse_mode="Markdown")
+
             elif action == "back_to_fight":
                 bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle['player']))
 
@@ -322,7 +357,7 @@ def handle_pve_turn(call, battle, user_data, action):
         user_data['gold'] += 100
         for p in user_data['party']: p['curr_hp'] = p['max_hp'] # Auto-heal
         bot.edit_message_text(f"🏆 **VICTORY!**\nDefeated {battle['enemy']['name']}!\n💰 +100 Gold\n♻️ Party Healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
-        database.end_battle(user_id)
+        database.end_battle(call.from_user.id)
         return
 
     # 2. AI Turn
@@ -335,7 +370,7 @@ def handle_pve_turn(call, battle, user_data, action):
         battle['active'] = False
         for p in user_data['party']: p['curr_hp'] = p['max_hp'] # Auto-heal
         bot.edit_message_text("💀 **DEFEAT...**\nYour beast fainted.\n♻️ Party Healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
-        database.end_battle(user_id)
+        database.end_battle(call.from_user.id)
         return
 
     # 3. Show Buttons
@@ -368,11 +403,18 @@ def handle_catch_attempt(call, battle, user_data, action):
             database.end_battle(user_id)
         else:
             battle['logs'].append("Orb failed!")
-            # Trigger Enemy Turn in next render cycle? No, usually orb fail grants free hit.
+            # Trigger Enemy Turn on failed catch
             e_dmg = random.randint(5, 15)
             battle['player']['curr_hp'] -= e_dmg
             battle['logs'].append(f"Enemy hit! -{e_dmg}")
             
+            if battle['player']['curr_hp'] <= 0:
+                battle['active'] = False
+                for p in user_data['party']: p['curr_hp'] = p['max_hp']
+                bot.edit_message_text("💀 **DEFEAT...**\nOrb failed & beast fainted.\n♻️ Party Healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+                database.end_battle(user_id)
+                return
+
             text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
             bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle['player']), parse_mode="Markdown")
     else:
