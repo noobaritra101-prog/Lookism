@@ -7,11 +7,11 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 # IMPORT MANAGERS
 import config
 import database
-import engine
-import pvp_manager
-import pve_manager
-import party_manager
-import shop_manager
+import engine       # Rendering for PvE
+import pvp_manager  # Multiplayer Logic
+import pve_manager  # Wild Hunt Logic
+import party_manager # Party & Storage
+import shop_manager  # Shop & Inventory
 
 bot = telebot.TeleBot(config.BOT_TOKEN)
 
@@ -44,7 +44,7 @@ def restart_bot(message):
 def add_sudo_user(message):
     if message.from_user.id != config.OWNER_ID: return
     if not message.reply_to_message:
-        bot.reply_to(message, "⚠️ Reply to user.")
+        bot.reply_to(message, "⚠️ Reply to a user.")
         return
     database.add_sudo(message.reply_to_message.from_user.id)
     bot.reply_to(message, "✅ Sudo added.")
@@ -118,7 +118,12 @@ def callback_router(call):
     user_data = database.get_user(user_id)
     action = call.data
 
-    # 1. PvP Actions
+    # --- ROUTE 1: SHOP ACTIONS (Updated) ---
+    if action.startswith("shop_"):
+        shop_manager.handle_shop_callback(call, bot)
+        return
+
+    # --- ROUTE 2: PVP ACTIONS ---
     if action.startswith("pvp_"):
         if "accept" in action: pvp_manager.start_battle(call, bot)
         elif "switch_menu" in action: pvp_manager.handle_switch_menu(call, bot, database.get_battle(user_id))
@@ -127,17 +132,12 @@ def callback_router(call):
         elif "surrender" in action: pvp_manager.handle_surrender(call, bot, database.get_battle(user_id))
         return
 
-    # 2. Party Actions
+    # --- ROUTE 3: PARTY ACTIONS ---
     if action.startswith("party_"):
         party_manager.handle_callback(call, bot)
         return
 
-    # 3. Shop Actions
-    if action.startswith("buy_"):
-        shop_manager.handle_buy_callback(call, bot)
-        return
-
-    # 4. Battle Actions (PvP or PvE)
+    # --- ROUTE 4: BATTLE (PvP or PvE) ---
     battle = database.get_battle(user_id)
     if battle and battle['active']:
         
@@ -149,11 +149,10 @@ def callback_router(call):
                 pve_manager.handle_turn(call, bot, battle)
             return
 
-        # PvE Specifics
+        # PvE Specifics (Bag, Switch, Run, Catch)
         if battle['mode'] == 'pve':
             if action == "act_bag":
-                shop_manager.open_bag(call.message, bot)
-                # Show orbs (Helper logic needed for buttons)
+                # Show simplified bag for battle (Orbs only)
                 markup = InlineKeyboardMarkup()
                 for k, v in user_data['inventory'].items():
                     if "orb" in k and v > 0:
@@ -183,14 +182,16 @@ def callback_router(call):
             elif action.startswith("useorb_"):
                 pve_manager.handle_catch(call, bot, battle)
 
-    # 5. System Actions
+    # --- ROUTE 5: SYSTEM ACTIONS ---
     if action == "confirm_fight":
         if battle:
             text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
             bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle['player']), parse_mode="Markdown")
 
     elif action.startswith("start_"):
-        if user_data['party']: return
+        if user_data['party']: 
+            bot.answer_callback_query(call.id, "Already have a partner!", show_alert=True)
+            return
         key = action.replace("start_", "")
         if key in config.STARTERS:
             starter = config.STARTERS[key]
