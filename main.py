@@ -163,20 +163,89 @@ def open_bag(message):
     text += f"\n💰 Gold: {user_data['gold']}"
     bot.send_message(message.chat.id, text, parse_mode="Markdown")
 
-@bot.message_handler(commands=['myparty'])
-def manage_party(message):
-    user_data = database.get_user(message.from_user.id)
+# --- Helper Function to Generate Dashboard Content ---
+def render_party_dashboard(user_data):
     party = user_data['party']
     text = "👥 **ACTIVE PARTY**\n"
     markup = InlineKeyboardMarkup()
+    
+    # List current party members with Remove buttons
     for i, p in enumerate(party):
         text += f"{i+1}. {p['name']} (Lv.{p['level']}) - {int(p['curr_hp'])}/{int(p['max_hp'])} HP\n"
         markup.add(InlineKeyboardButton(f"❌ Remove: {p['name']}", callback_data=f"party_remove_{i}"))
     
+    # Show "Add" button only if space exists
     if len(party) < 3:
         markup.add(InlineKeyboardButton("➕ Add from Storage", callback_data="party_add_menu"))
+        
+    return text, markup
+
+# --- 1. Initial Command (Sends the Dashboard) ---
+@bot.message_handler(commands=['myparty'])
+def manage_party(message):
+    user_data = database.get_user(message.from_user.id)
+    text, markup = render_party_dashboard(user_data)
     
+    # Send the distinct "Dashboard" message
     bot.send_message(message.chat.id, text, reply_markup=markup, parse_mode="Markdown")
+
+# --- 2. Button Handler (Edits Dashboard & Sends Notifications) ---
+@bot.callback_query_handler(func=lambda call: call.data.startswith('party_'))
+def handle_party_callbacks(call):
+    user_id = call.from_user.id
+    user_data = database.get_user(user_id)
+    
+    # --- LOGIC: REMOVE MEMBER ---
+    if "remove" in call.data:
+        index = int(call.data.split('_')[2])
+        
+        if index < len(user_data['party']):
+            removed_char = user_data['party'].pop(index)
+            user_data['storage'].append(removed_char) # Move to storage
+            database.save_user(user_id, user_data)
+            
+            # 1. Send the "Action Notification" (New Message)
+            bot.send_message(call.message.chat.id, f"🗑️ **{removed_char['name']}** returned to storage.", parse_mode="Markdown")
+            
+            # 2. Update the "Dashboard" (Edit Old Message)
+            text, markup = render_party_dashboard(user_data)
+            bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup, parse_mode="Markdown")
+
+    # --- LOGIC: SHOW ADD MENU ---
+    elif call.data == "party_add_menu":
+        # Edit the dashboard to show a list of storage characters
+        text = "📦 **STORAGE** (Select to Add)\n"
+        markup = InlineKeyboardMarkup()
+        
+        for i, char in enumerate(user_data['storage']):
+            markup.add(InlineKeyboardButton(f"📥 {char['name']} (Lv.{char['level']})", callback_data=f"party_select_{i}"))
+        
+        markup.add(InlineKeyboardButton("🔙 Back to Party", callback_data="party_back"))
+        
+        # Edit the dashboard to show storage view
+        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup, parse_mode="Markdown")
+
+    # --- LOGIC: CONFIRM ADD ---
+    elif "select" in call.data:
+        index = int(call.data.split('_')[2])
+        
+        if len(user_data['party']) < 3 and index < len(user_data['storage']):
+            added_char = user_data['storage'].pop(index)
+            user_data['party'].append(added_char)
+            database.save_user(user_id, user_data)
+            
+            # 1. Send "Action Notification" (New Message)
+            bot.send_message(call.message.chat.id, f"✅ **{added_char['name']}** joined the party!", parse_mode="Markdown")
+            
+            # 2. Update "Dashboard" back to main view (Edit Old Message)
+            text, markup = render_party_dashboard(user_data)
+            bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup, parse_mode="Markdown")
+
+    # --- LOGIC: BACK BUTTON ---
+    elif call.data == "party_back":
+        # Just edit back to main view without changes
+        text, markup = render_party_dashboard(user_data)
+        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup, parse_mode="Markdown")
 
 @bot.message_handler(commands=['mybeast'])
 def show_beasts(message):
