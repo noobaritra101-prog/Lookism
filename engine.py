@@ -37,35 +37,35 @@ def render_battle_board(user_name, player_pet, enemy, logs, turn_msg):
     )
     return text
 
-# --- NEW: Encounter Markup (Phase 1) ---
 def get_encounter_markup():
     markup = InlineKeyboardMarkup()
     markup.row(
-        InlineKeyboardButton("⚔️ Tame it / Battle", callback_data="confirm_fight"),
+        InlineKeyboardButton("⚔️ Battle / Tame", callback_data="confirm_fight"),
         InlineKeyboardButton("🏃 Run", callback_data="act_run")
     )
     return markup
 
-# --- Battle Markup (Phase 2) ---
 def get_battle_markup(player_pet):
     moves = player_pet.get('moves', ["Hit", "Hit", "Hit"])
     markup = InlineKeyboardMarkup()
-    # Row 1: Attack Moves
+    # Row 1: Attacks
     markup.row(
         InlineKeyboardButton(f"⚔️ {moves[0]}", callback_data="atk_0"),
         InlineKeyboardButton(f"⚔️ {moves[1]}", callback_data="atk_1")
     )
-    # Row 2: Utility
+    # Row 2: Utils
     markup.row(
         InlineKeyboardButton(f"⚔️ {moves[2]}", callback_data="atk_2"),
-        InlineKeyboardButton("🎒 Bag / Catch", callback_data="act_bag")
+        InlineKeyboardButton("🔄 Switch", callback_data="act_switch") # NEW BUTTON
     )
-    # Row 3: Run
-    markup.row(InlineKeyboardButton("🏃 Run Away", callback_data="act_run"))
+    # Row 3: Bag/Run
+    markup.row(
+        InlineKeyboardButton("🎒 Bag / Catch", callback_data="act_bag"),
+        InlineKeyboardButton("🏃 Run", callback_data="act_run")
+    )
     return markup
 
 def generate_wild_monster():
-    # (Same as before)
     roll = random.random()
     selected_rarity = "Common"
     curr_prob = 0
