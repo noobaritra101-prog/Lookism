@@ -20,7 +20,7 @@ def render_pvp_board(battle):
     p1_bar = generate_hp_bar(p1['curr_hp'], p1['max_hp'])
     p2_bar = generate_hp_bar(p2['curr_hp'], p2['max_hp'])
     
-    # EXACT LAYOUT REQUESTED
+    # Updated Design: Uses Real Names instead of Role Titles
     text = (
         f"━━━━━━━━━━━━━━━━━━\n"
         f"⚔️ **{battle['p1_name']} VS {battle['p2_name']}**\n"
@@ -29,18 +29,18 @@ def render_pvp_board(battle):
         f"▫️ {logs[0]}\n"
         f"▫️ {logs[1]}\n\n"
         
-        f"🔴 **{battle['p1_name']}**: {p1['name']}\n"
-        f"❤️ HP: {p1_bar} {int(p1['curr_hp'])}/{int(p1['max_hp'])}\n\n"
-        
-        f"🔵 **{battle['p2_name']}**: {p2['name']}\n"
+        f"🔴 **{battle['p2_name']}**: {p2['name']}\n"
         f"❤️ HP: {p2_bar} {int(p2['curr_hp'])}/{int(p2['max_hp'])}\n\n"
         
-        f"↪️ **Current turn - {battle['turn_name']}**"
+        f"🔵 **{battle['p1_name']}**: {p1['name']}\n"
+        f"❤️ HP: {p1_bar} {int(p1['curr_hp'])}/{int(p1['max_hp'])}\n\n"
+        
+        f"↪️ **Current turn: {battle['turn_name']}**"
     )
     return text
 
 def get_pvp_markup(battle):
-    # Determine active pet based on whose turn it is
+    # Buttons are visible to everyone, click logic handles permission
     if battle['turn'] == battle['p1_id']:
         active_pet = battle['p1_pet']
     else:
@@ -96,9 +96,8 @@ def handle_fight_command(message, bot):
     bot.send_message(
         message.chat.id,
         f"⚔️ **PVP CHALLENGE**\n\n"
-        f"🥊 **Challenger**: {p1.first_name}\n"
-        f"🛡️ **Defender**: {p2.first_name}\n\n"
-        f"{p2.first_name}, do you accept?",
+        f"👤 {p1.first_name} VS {p2.first_name} 👤\n\n"
+        f"Waiting for {p2.first_name} to accept...",
         reply_markup=markup,
         parse_mode="Markdown"
     )
@@ -109,6 +108,7 @@ def start_battle(call, bot):
     defender_id = int(parts[3])
     user_id = call.from_user.id
 
+    # Security check: Only defender can accept
     if user_id != defender_id:
         bot.answer_callback_query(call.id, "❌ Not for you!", show_alert=True)
         return
@@ -116,29 +116,29 @@ def start_battle(call, bot):
     p1_data = database.get_user(challenger_id)
     p2_data = database.get_user(defender_id)
     
-    # Heal Active Pets
+    # Heal Active Pets for the fight
     p1_data['party'][0]['curr_hp'] = p1_data['party'][0]['max_hp']
     p2_data['party'][0]['curr_hp'] = p2_data['party'][0]['max_hp']
 
-    # Get Real Names (Not just "Challenger")
-    # We fetch name from the callback user for Defender, but need API for Challenger if we want exact current name.
-    # For now, we store generic names or you can pass names via database if you stored them.
-    # We will use "Challenger" and "Defender" as keys, but update turn name dynamically.
-    
+    # --- GET REAL NAMES ---
+    # We fetch the Challenger's name using the API
+    try:
+        p1_real_name = bot.get_chat(challenger_id).first_name
+    except:
+        p1_real_name = "Player 1"
+        
+    p2_real_name = call.from_user.first_name
+
+    # Determine First Turn
     first_turn = random.choice([challenger_id, defender_id])
-    
-    # Simplified names for the UI
-    p1_name = "Challenger" # You can store real names in DB.py if you want
-    p2_name = "Defender"   # or pass them in the initial /fight command arguments
-    
-    turn_name = p1_name if first_turn == challenger_id else p2_name
+    turn_name = p1_real_name if first_turn == challenger_id else p2_real_name
 
     battle_data = {
         "mode": "pvp",
         "p1_id": challenger_id,
         "p2_id": defender_id,
-        "p1_name": p1_name,
-        "p2_name": p2_name,
+        "p1_name": p1_real_name,  # Storing Real Name
+        "p2_name": p2_real_name,  # Storing Real Name
         "p1_pet": p1_data['party'][0],
         "p2_pet": p2_data['party'][0],
         "turn": first_turn,
@@ -160,7 +160,7 @@ def handle_turn(call, bot, battle):
         bot.answer_callback_query(call.id, "⏳ Not your turn!", show_alert=True)
         return
 
-    # 2. Identify Attacker/Defender
+    # 2. Identify Attacker/Defender (Using Real Names)
     if user_id == battle['p1_id']:
         me, opp = battle['p1_pet'], battle['p2_pet']
         my_name, next_name = battle['p1_name'], battle['p2_name']
@@ -183,7 +183,7 @@ def handle_turn(call, bot, battle):
     if opp['curr_hp'] <= 0:
         opp['curr_hp'] = 0
         battle['active'] = False
-        bot.edit_message_text(f"🏆 **{my_name} WINS!**\nOpponent fainted.\n♻️ Both parties healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+        bot.edit_message_text(f"🏆 **{my_name} WINS!**\n{next_name} fainted.\n♻️ Both parties healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
         
         # Heal both
         database.get_user(battle['p1_id'])['party'][0]['curr_hp'] = database.get_user(battle['p1_id'])['party'][0]['max_hp']
