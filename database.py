@@ -1,4 +1,3 @@
-# database.py
 import config
 
 USERS_DB = {}
@@ -8,12 +7,18 @@ SUDO_SET = set(config.SUDO_USERS)
 def get_user(user_id):
     if user_id not in USERS_DB:
         USERS_DB[user_id] = {
+            "name": "Player", # Added name default just in case
             "gold": 1000,
             "inventory": {"basic_orb": 5},
             "party": [],
             "box": []
         }
     return USERS_DB[user_id]
+
+# ✅ ADDED THIS FUNCTION TO FIX THE CRASH
+def save_user(user_id, data):
+    # Since this is RAM-only for testing, we just update the dictionary
+    USERS_DB[user_id] = data
 
 # --- BATTLE MANAGERS ---
 def get_battle(user_id):
@@ -48,5 +53,9 @@ def max_all_users():
     """Gives infinite resources to everyone in the DB."""
     for uid in USERS_DB:
         USERS_DB[uid]['gold'] = 999999999
+        # Ensure inventory exists before adding orbs
+        if 'inventory' not in USERS_DB[uid]:
+            USERS_DB[uid]['inventory'] = {}
+            
         for k in config.ORBS:
             USERS_DB[uid]['inventory'][k] = 999
