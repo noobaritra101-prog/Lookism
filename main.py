@@ -163,90 +163,109 @@ def open_bag(message):
     text += f"\n💰 Gold: {user_data['gold']}"
     bot.send_message(message.chat.id, text, parse_mode="Markdown")
 
-# --- Helper Function to Generate Dashboard Content ---
+# --- Helper Function (Safe Mode - No Markdown) ---
 def render_party_dashboard(user_data):
-    party = user_data['party']
-    text = "👥 **ACTIVE PARTY**\n"
+    party = user_data.get('party', [])
+    text = "👥 ACTIVE PARTY\n\n"  # Removed ** bolding
     markup = InlineKeyboardMarkup()
     
-    # List current party members with Remove buttons
-    for i, p in enumerate(party):
-        text += f"{i+1}. {p['name']} (Lv.{p['level']}) - {int(p['curr_hp'])}/{int(p['max_hp'])} HP\n"
-        markup.add(InlineKeyboardButton(f"❌ Remove: {p['name']}", callback_data=f"party_remove_{i}"))
+    if not party:
+        text += "(Your party is empty)\n"
+    else:
+        for i, p in enumerate(party):
+            # Simple text format to prevent crashes
+            text += f"{i+1}. {p['name']} (Lv.{p['level']}) - {int(p['curr_hp'])}/{int(p['max_hp'])} HP\n"
+            markup.add(InlineKeyboardButton(f"❌ Remove: {p['name']}", callback_data=f"party_remove_{i}"))
     
-    # Show "Add" button only if space exists
     if len(party) < 3:
         markup.add(InlineKeyboardButton("➕ Add from Storage", callback_data="party_add_menu"))
         
     return text, markup
 
-# --- 1. Initial Command (Sends the Dashboard) ---
-@bot.message_handler(commands=['myparty'])
-def manage_party(message):
-    user_data = database.get_user(message.from_user.id)
-    text, markup = render_party_dashboard(user_data)
-    
-    # Send the distinct "Dashboard" message
-    bot.send_message(message.chat.id, text, reply_markup=markup, parse_mode="Markdown")
-
-# --- 2. Button Handler (Edits Dashboard & Sends Notifications) ---
+# --- Handler ---
 @bot.callback_query_handler(func=lambda call: call.data.startswith('party_'))
 def handle_party_callbacks(call):
-    user_id = call.from_user.id
-    user_data = database.get_user(user_id)
+    print(f"DEBUG: Button clicked: {call.data}") # Debug 1
     
-    # --- LOGIC: REMOVE MEMBER ---
-    if "remove" in call.data:
-        index = int(call.data.split('_')[2])
+    try:
+        user_id = call.from_user.id
+        user_data = database.get_user(user_id)
         
-        if index < len(user_data['party']):
-            removed_char = user_data['party'].pop(index)
-            user_data['storage'].append(removed_char) # Move to storage
-            database.save_user(user_id, user_data)
+        # --- REMOVE LOGIC ---
+        if "remove" in call.data:
+            index = int(call.data.split('_')[2])
             
-            # 1. Send the "Action Notification" (New Message)
-            bot.send_message(call.message.chat.id, f"🗑️ **{removed_char['name']}** returned to storage.", parse_mode="Markdown")
+            if index < len(user_data['party']):
+                removed_char = user_data['party'].pop(index)
+                user_data['storage'].append(removed_char)
+                database.save_user(user_id, user_data)
+                print("DEBUG: Database saved successfully") # Debug 2
+                
+                # 1. Update the Dashboard FIRST (Critical Step)
+                text, markup = render_party_dashboard(user_data)
+                
+                # We remove parse_mode here to prevent formatting crashes
+                bot.edit_message_text(
+                    chat_id=call.message.chat.id, 
+                    message_id=call.message.message_id, 
+                    text=text, 
+                    reply_markup=markup
+                )
+                print("DEBUG: Dashboard updated") # Debug 3
+                
+                # 2. Then send the notification
+                bot.answer_callback_query(call.id, text=f"{removed_char['name']} removed!")
+
+        # --- ADD MENU LOGIC ---
+        elif call.data == "party_add_menu":
+            text = "📦 STORAGE (Select to Add)\n\n"
+            markup = InlineKeyboardMarkup()
             
-            # 2. Update the "Dashboard" (Edit Old Message)
+            for i, char in enumerate(user_data['storage']):
+                markup.add(InlineKeyboardButton(f"📥 {char['name']}", callback_data=f"party_select_{i}"))
+            
+            markup.add(InlineKeyboardButton("🔙 Back", callback_data="party_back"))
+            
+            bot.edit_message_text(
+                chat_id=call.message.chat.id, 
+                message_id=call.message.message_id, 
+                text=text, 
+                reply_markup=markup
+            )
+
+        # --- CONFIRM ADD LOGIC ---
+        elif "select" in call.data:
+            index = int(call.data.split('_')[2])
+            
+            if len(user_data['party']) < 3:
+                added_char = user_data['storage'].pop(index)
+                user_data['party'].append(added_char)
+                database.save_user(user_id, user_data)
+                
+                text, markup = render_party_dashboard(user_data)
+                bot.edit_message_text(
+                    chat_id=call.message.chat.id, 
+                    message_id=call.message.message_id, 
+                    text=text, 
+                    reply_markup=markup
+                )
+                bot.answer_callback_query(call.id, text=f"{added_char['name']} added!")
+
+        # --- BACK LOGIC ---
+        elif call.data == "party_back":
             text, markup = render_party_dashboard(user_data)
-            bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup, parse_mode="Markdown")
+            bot.edit_message_text(
+                chat_id=call.message.chat.id, 
+                message_id=call.message.message_id, 
+                text=text, 
+                reply_markup=markup
+            )
 
-    # --- LOGIC: SHOW ADD MENU ---
-    elif call.data == "party_add_menu":
-        # Edit the dashboard to show a list of storage characters
-        text = "📦 **STORAGE** (Select to Add)\n"
-        markup = InlineKeyboardMarkup()
-        
-        for i, char in enumerate(user_data['storage']):
-            markup.add(InlineKeyboardButton(f"📥 {char['name']} (Lv.{char['level']})", callback_data=f"party_select_{i}"))
-        
-        markup.add(InlineKeyboardButton("🔙 Back to Party", callback_data="party_back"))
-        
-        # Edit the dashboard to show storage view
-        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup, parse_mode="Markdown")
-
-    # --- LOGIC: CONFIRM ADD ---
-    elif "select" in call.data:
-        index = int(call.data.split('_')[2])
-        
-        if len(user_data['party']) < 3 and index < len(user_data['storage']):
-            added_char = user_data['storage'].pop(index)
-            user_data['party'].append(added_char)
-            database.save_user(user_id, user_data)
-            
-            # 1. Send "Action Notification" (New Message)
-            bot.send_message(call.message.chat.id, f"✅ **{added_char['name']}** joined the party!", parse_mode="Markdown")
-            
-            # 2. Update "Dashboard" back to main view (Edit Old Message)
-            text, markup = render_party_dashboard(user_data)
-            bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup, parse_mode="Markdown")
-
-    # --- LOGIC: BACK BUTTON ---
-    elif call.data == "party_back":
-        # Just edit back to main view without changes
-        text, markup = render_party_dashboard(user_data)
-        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=text, reply_markup=markup, parse_mode="Markdown")
-
+    except Exception as e:
+        print(f"CRITICAL ERROR: {e}")
+        # This will verify if your code is crashing
+        bot.answer_callback_query(call.id, text="⚠️ Error occurred!")
+           
 @bot.message_handler(commands=['mybeast'])
 def show_beasts(message):
     user_data = database.get_user(message.from_user.id)
