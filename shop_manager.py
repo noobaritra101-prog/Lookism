@@ -32,21 +32,28 @@ def handle_shop_callback(call, bot):
         bot.delete_message(call.message.chat.id, call.message.message_id)
         return
 
-    # 2. BROWSE LIST
+    # 2. BROWSE LIST (Updated Layout)
     if action == "shop_browse":
+        # Build the text list
+        item_list_text = ""
+        for k, v in config.ORBS.items():
+            item_list_text += f"▫️ {v['name']} - {v['price']} G\n"
+        
         text = (
             "Market Open 📭!\n"
             "Feel free to buy anything you like.\n\n"
-            f"💰 **Your Gold:** `{user_data['gold']} G`"
+            f"💰 **Your Gold:** `{user_data['gold']} G`\n\n"
+            "**List of items:**\n"
+            f"{item_list_text}"
         )
+        
         markup = InlineKeyboardMarkup()
         
-        # Grid Layout (2 per row)
+        # Grid Layout (Buttons show NAME ONLY now)
         row = []
         for k, v in config.ORBS.items():
-            # Button Text: "Basic Orb (200G)"
-            btn_text = f"{v['name']} ({v['price']}G)"
-            # Action: Select item to set quantity
+            # Button Text: Just Name
+            btn_text = v['name']
             row.append(InlineKeyboardButton(btn_text, callback_data=f"shop_select_{k}"))
             
             if len(row) == 2:
@@ -62,38 +69,29 @@ def handle_shop_callback(call, bot):
     # 3. SELECT QUANTITY SCREEN
     if action.startswith("shop_select_"):
         item_key = action.replace("shop_select_", "")
-        # Default quantity is 1
         render_quantity_screen(call, bot, item_key, 1)
         return
 
     # 4. UPDATE QUANTITY (+ / -)
     if action.startswith("shop_update_"):
-        # Format: shop_update_{item}_{new_qty}
-        parts = action.split("_")
-        item_key = parts[2] # Since "shop" is 0, "update" is 1
-        # Handle item names with underscores (e.g., basic_orb)
-        # We need to rejoin if the item name was split, but we used split("_")
-        # Safer parsing:
-        data_parts = action.replace("shop_update_", "").split("_")
-        qty = int(data_parts[-1])
-        item_key = "_".join(data_parts[:-1])
+        parts = action.replace("shop_update_", "").split("_")
+        qty = int(parts[-1])
+        item_key = "_".join(parts[:-1])
         
         render_quantity_screen(call, bot, item_key, qty)
         return
 
     # 5. CONFIRM PURCHASE
     if action.startswith("shop_buy_"):
-        # Format: shop_buy_{item}_{qty}
-        data_parts = action.replace("shop_buy_", "").split("_")
-        qty = int(data_parts[-1])
-        item_key = "_".join(data_parts[:-1])
+        parts = action.replace("shop_buy_", "").split("_")
+        qty = int(parts[-1])
+        item_key = "_".join(parts[:-1])
         
         process_purchase(call, bot, user_data, item_key, qty)
         return
 
     # 6. BACK TO LIST
     if action == "shop_back_list":
-        # Just re-trigger browse
         call.data = "shop_browse"
         handle_shop_callback(call, bot)
         return
@@ -118,23 +116,17 @@ def render_quantity_screen(call, bot, item_key, qty):
     
     markup = InlineKeyboardMarkup()
     
-    # Quantity Controls
-    # [ -1 ] [ QTY ] [ +1 ]
     markup.row(
         InlineKeyboardButton("➖ 1", callback_data=f"shop_update_{item_key}_{qty-1}"),
         InlineKeyboardButton(f"📦 {qty}", callback_data="ignore"),
         InlineKeyboardButton("➕ 1", callback_data=f"shop_update_{item_key}_{qty+1}")
     )
-    # [ -10 ] [ +10 ]
     markup.row(
         InlineKeyboardButton("➖ 10", callback_data=f"shop_update_{item_key}_{qty-10}"),
         InlineKeyboardButton("➕ 10", callback_data=f"shop_update_{item_key}_{qty+10}")
     )
     
-    # [ Buy ]
     markup.row(InlineKeyboardButton(f"✅ Buy for {total_price} G", callback_data=f"shop_buy_{item_key}_{qty}"))
-    
-    # [ Back ]
     markup.row(InlineKeyboardButton("↩️ Back to List", callback_data="shop_back_list"))
     
     bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=markup, parse_mode="Markdown")
@@ -144,12 +136,9 @@ def process_purchase(call, bot, user_data, item_key, qty):
     total_cost = item['price'] * qty
     
     if user_data['gold'] >= total_cost:
-        # Deduct Gold
         user_data['gold'] -= total_cost
-        # Add Item
         user_data['inventory'][item_key] = user_data['inventory'].get(item_key, 0) + qty
         
-        # Receipt Message
         text = (
             "💱 **Purchase Confirmed!**\n\n"
             f"Item: {item['name']}\n"
@@ -158,7 +147,6 @@ def process_purchase(call, bot, user_data, item_key, qty):
             "Thank you for your purchase!"
         )
         
-        # Button to go back or close
         markup = InlineKeyboardMarkup()
         markup.row(InlineKeyboardButton("🌐 Continue Shopping", callback_data="shop_browse"))
         markup.row(InlineKeyboardButton("Close", callback_data="shop_close"))
@@ -168,7 +156,7 @@ def process_purchase(call, bot, user_data, item_key, qty):
         bot.answer_callback_query(call.id, f"❌ Not enough gold! Need {total_cost - user_data['gold']} more.", show_alert=True)
 
 # ===========================
-# 🎒 INVENTORY (Keep existing)
+# 🎒 INVENTORY
 # ===========================
 
 def open_bag(message, bot):
@@ -180,4 +168,3 @@ def open_bag(message, bot):
             text += f"▪️ {name}: x{v}\n"
     text += f"\n💰 Gold: {user_data['gold']}"
     bot.send_message(message.chat.id, text, parse_mode="Markdown")
-        
