@@ -15,7 +15,7 @@ import pve_manager      # Wild Hunt & Random Dungeon Trigger
 import dungeon_manager  # Dungeon Logic
 import party_manager    # Team & Storage
 import shop_manager     # Shop & Inventory UI
-import profile_manager  # Profile, XP, & Potions
+import profile_manager  # Profile, XP, Stats & Potions
 
 # Initialize Bot
 bot = telebot.TeleBot(config.BOT_TOKEN)
@@ -66,6 +66,7 @@ def beta_mode(message):
         user['gold'] = 999999999
         user['diamond'] = 999999
         for k in config.ITEMS: user['inventory'][k] = 99
+        for p in user['party']: p['curr_hp'] = p['max_hp']
         bot.reply_to(message, "🛠 **BETA MODE ACTIVATED**\nResources maxed.")
 
 # ==========================================
@@ -95,6 +96,10 @@ def start_command(message):
 @bot.message_handler(commands=['profile'])
 def profile_command(message):
     profile_manager.show_profile(message, bot)
+
+@bot.message_handler(commands=['stats'])
+def stats_command(message):
+    profile_manager.show_beast_stats(message, bot)
 
 @bot.message_handler(commands=['hunt'])
 def hunt_command(message):
@@ -191,7 +196,21 @@ def callback_router(call):
                 bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=dungeon_manager.get_dungeon_battle_markup(battle), parse_mode="Markdown")
         return
 
-    # --- 2. SHOP & ITEMS ---
+    # --- 2. STATS & POTIONS (Level Up) ---
+    if action.startswith("stats_"):
+        if "potion" in action:
+            profile_manager.open_potion_menu(call, bot)
+        elif "back" in action:
+            idx = int(action.split("_")[2])
+            if idx < len(user_data['party']):
+                profile_manager.render_stats_message(call.message.chat.id, bot, user_data['party'][idx], idx, call.message.message_id)
+        return
+
+    if action.startswith("applypot_"):
+        profile_manager.apply_potion_to_beast(call, bot)
+        return
+
+    # --- 3. SHOP & ITEMS ---
     if action.startswith("shop_"):
         shop_manager.handle_shop_callback(call, bot)
         return
@@ -199,16 +218,24 @@ def callback_router(call):
     if action == "open_bag_menu":
         shop_manager.open_bag(call.message, bot)
         return
+    
+    # Handle "Use" button from /bag command (redirects to potion menu)
+    if action.startswith("use_item_"):
+        item_key = action.replace("use_item_", "")
+        if config.ITEMS.get(item_key, {}).get('type') == 'potion':
+            profile_manager.use_item_menu(call, bot, item_key)
+        return
 
-    # --- 3. PROFILE & POTIONS ---
-    if action.startswith("apply_"):
+    # --- 4. PROFILE & INVENTORY UTILS ---
+    if action.startswith("apply_"): 
+        # This handles the "apply" action from the /bag -> use -> select beast flow
         profile_manager.apply_potion(call, bot)
         return
     if action == "close_bag":
         bot.delete_message(call.message.chat.id, call.message.message_id)
         return
 
-    # --- 4. PVP SYSTEM ---
+    # --- 5. PVP SYSTEM ---
     if action.startswith("pvp_"):
         if "accept" in action: pvp_manager.start_battle(call, bot)
         elif "switch_menu" in action: pvp_manager.handle_switch_menu(call, bot, database.get_battle(user_id))
@@ -217,16 +244,16 @@ def callback_router(call):
         elif "surrender" in action: pvp_manager.handle_surrender(call, bot, database.get_battle(user_id))
         return
 
-    # --- 5. PARTY MANAGEMENT ---
+    # --- 6. PARTY MANAGEMENT ---
     if action.startswith("party_"):
         party_manager.handle_callback(call, bot)
         return
 
-    # --- 6. STANDARD BATTLE (PvE / Wild Hunt) ---
+    # --- 7. STANDARD BATTLE (PvE / Wild Hunt) ---
     battle = database.get_battle(user_id)
     if battle and battle['active'] and battle['mode'] == 'pve':
         
-        # Attacks (Shared logic if needed, but usually handled by manager)
+        # Attacks
         if action.startswith("atk_"):
             pve_manager.handle_turn(call, bot, battle)
             return
@@ -264,12 +291,12 @@ def callback_router(call):
         
         return
 
-    # --- 7. PVP ATTACKS (Routed if not caught above) ---
+    # --- 8. PVP ATTACKS (Routed if not caught above) ---
     if battle and battle['active'] and battle['mode'] == 'pvp' and action.startswith("atk_"):
         pvp_manager.handle_turn(call, bot, battle)
         return
 
-    # --- 8. START / CONFIRM ---
+    # --- 9. START / CONFIRM ---
     if action == "confirm_fight":
         if battle:
             text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
