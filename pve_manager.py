@@ -4,9 +4,10 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 import database
 import config
 import engine
+import dungeon_manager  # Required to trigger the dungeon lobby
 
 def start_hunt(message, bot):
-    # 1. Check DM
+    # 1. Check if used in Private Chat
     if message.chat.type != "private":
         bot_username = bot.get_me().username
         markup = InlineKeyboardMarkup()
@@ -22,11 +23,20 @@ def start_hunt(message, bot):
         bot.reply_to(message, "⚠️ You have no active party! Use /start.")
         return
 
-    # 3. Auto-Heal Leader if dead
+    # 3. Auto-Heal Leader (QoL feature)
     active_pet = user_data['party'][0]
     if active_pet['curr_hp'] <= 0: active_pet['curr_hp'] = active_pet['max_hp']
 
-    # 4. Generate
+    # ==========================================
+    # 🎲 RANDOM DUNGEON TRIGGER
+    # ==========================================
+    # Checks the 5% chance (or whatever is set in config)
+    if random.random() < config.DUNGEON_APPEAR_CHANCE:
+        dungeon_manager.generate_dungeon_lobby(message, bot)
+        return
+    # ==========================================
+
+    # 4. Generate Normal Wild Encounter
     enemy = engine.generate_wild_monster()
     
     battle_data = {
@@ -61,7 +71,7 @@ def handle_turn(call, bot, battle):
     battle['enemy']['curr_hp'] -= dmg
     battle['logs'].append(f"Used {move}! -{dmg}")
     
-    # Render (Hide buttons)
+    # Render (Hide buttons for animation)
     temp_text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "ENEMY TURN...")
     bot.edit_message_text(temp_text, call.message.chat.id, call.message.message_id, reply_markup=None, parse_mode="Markdown")
 
@@ -69,7 +79,8 @@ def handle_turn(call, bot, battle):
     if battle['enemy']['curr_hp'] <= 0:
         battle['active'] = False
         user_data['gold'] += 100
-        for p in user_data['party']: p['curr_hp'] = p['max_hp'] # Heal
+        # Auto-heal party on win
+        for p in user_data['party']: p['curr_hp'] = p['max_hp']
         bot.edit_message_text(f"🏆 **VICTORY!**\nDefeated {battle['enemy']['name']}!\n💰 +100 Gold\n♻️ Party Healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
         database.end_battle(user_id)
         return
@@ -83,7 +94,8 @@ def handle_turn(call, bot, battle):
     # Loss Check
     if battle['player']['curr_hp'] <= 0:
         battle['active'] = False
-        for p in user_data['party']: p['curr_hp'] = p['max_hp'] # Heal
+        # Auto-heal party on loss
+        for p in user_data['party']: p['curr_hp'] = p['max_hp']
         bot.edit_message_text("💀 **DEFEAT...**\nYour beast fainted.\n♻️ Party Healed.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
         database.end_battle(user_id)
         return
