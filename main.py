@@ -4,20 +4,20 @@ import sys
 import subprocess
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-# IMPORT MANAGERS
+# IMPORT MODULES
 import config
 import database
-import engine       # Rendering for PvE/Dungeon
-import pvp_manager  # Multiplayer Logic
-import pve_manager  # Wild Hunt Logic
-import party_manager # Party & Storage
-import shop_manager  # Shop & Inventory
-import dungeon_manager # New Dungeon System
+import engine       # Rendering & Utils
+import pvp_manager  # Multiplayer
+import pve_manager  # Wild Hunt
+import party_manager # Team & Storage
+import shop_manager  # Shop & Bag
+import dungeon_manager # Dungeon System
 
 bot = telebot.TeleBot(config.BOT_TOKEN)
 
 # ===========================
-# 🛡️ SYSTEM COMMANDS
+# 🛡️ ADMIN & SYSTEM COMMANDS
 # ===========================
 
 @bot.message_handler(commands=['update'])
@@ -45,7 +45,7 @@ def restart_bot(message):
 def add_sudo_user(message):
     if message.from_user.id != config.OWNER_ID: return
     if not message.reply_to_message:
-        bot.reply_to(message, "⚠️ Reply to a user.")
+        bot.reply_to(message, "⚠️ Reply to a user to add them.")
         return
     database.add_sudo(message.reply_to_message.from_user.id)
     bot.reply_to(message, "✅ Sudo added.")
@@ -55,30 +55,16 @@ def beta_mode(message):
     if not database.is_sudo(message.from_user.id): return
     if "on" in message.text.lower():
         database.max_all_users()
-        bot.reply_to(message, "🌍 **GLOBAL BETA ON**")
+        bot.reply_to(message, "🌍 **GLOBAL BETA ACTIVATED**")
     else:
         data = database.get_user(message.from_user.id)
         data['gold'] = 999999999
         for k in config.ORBS: data['inventory'][k] = 999
-        bot.reply_to(message, "🛠 **BETA MODE ON**")
+        bot.reply_to(message, "🛠 **BETA MODE ACTIVATED**")
 
 # ===========================
 # 🏰 DUNGEON COMMANDS
 # ===========================
-
-@bot.message_handler(commands=['dungeon'])
-def dungeon_command(message):
-    # Only allowed in Private Chats
-    if message.chat.type != "private":
-        bot.reply_to(message, "❌ **Dungeons are dangerous!**\nPlease enter alone in DMs.")
-        return
-        
-    user_data = database.get_user(message.from_user.id)
-    if not user_data['party']:
-        bot.reply_to(message, "⚠️ You need a party to enter a dungeon!")
-        return
-        
-    dungeon_manager.generate_dungeon_lobby(message, bot)
 
 @bot.message_handler(commands=['dexit'])
 def dexit_command(message):
@@ -88,7 +74,7 @@ def dexit_command(message):
     if battle and battle.get('mode') == 'dungeon':
         battle['active'] = False
         database.end_battle(user_id)
-        # Full heal on exit/abandon
+        # Full heal on abandon
         for p in database.get_user(user_id)['party']: p['curr_hp'] = p['max_hp']
         bot.reply_to(message, "🏳️ **You abandoned the dungeon.**\nParty healed.")
     else:
@@ -127,6 +113,7 @@ def start_command(message):
     user_id = message.from_user.id
     user_data = database.get_user(user_id)
     
+    # Deep Linking for hunt
     if len(message.text.split()) > 1 and message.text.split()[1] == "hunt":
         pve_manager.start_hunt(message, bot)
         return
@@ -135,14 +122,14 @@ def start_command(message):
         bot.send_message(message.chat.id, "👋 **Welcome back!**", parse_mode="Markdown")
         return
 
-    text = f"👋 **Welcome!** Choose your partner:"
+    text = f"👋 **Welcome!** Choose your starter:"
     markup = InlineKeyboardMarkup()
     for key, data in config.STARTERS.items():
         markup.add(InlineKeyboardButton(data['name'], callback_data=f"start_{key}"))
     bot.send_message(message.chat.id, text, reply_markup=markup, parse_mode="Markdown")
 
 # ===========================
-# ⚡ CALLBACK ROUTER
+# ⚡ CALLBACK ROUTER (The Brain)
 # ===========================
 
 @bot.callback_query_handler(func=lambda call: True)
@@ -152,6 +139,7 @@ def callback_router(call):
     action = call.data
 
     # --- ROUTE 1: DUNGEON ACTIONS ---
+    # Handled specifically by dungeon_manager
     if action.startswith("dungeon_"):
         battle = database.get_battle(user_id)
         
@@ -159,10 +147,9 @@ def callback_router(call):
         if "enter" in action:
             dungeon_manager.enter_dungeon(call, bot)
             
-        # Battle Actions (Only if active battle exists)
+        # Inside Dungeon
         elif battle and battle['active']:
             if action == "dungeon_fight_start":
-                # Render Battle Board
                 text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
                 bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=dungeon_manager.get_dungeon_battle_markup(battle), parse_mode="Markdown")
             
@@ -170,7 +157,6 @@ def callback_router(call):
                 dungeon_manager.handle_dungeon_turn(call, bot, battle)
                 
             elif action == "dungeon_bag":
-                # Show Orbs
                 markup = InlineKeyboardMarkup()
                 for k, v in user_data['inventory'].items():
                     if "orb" in k and v > 0:
@@ -182,7 +168,6 @@ def callback_router(call):
                 dungeon_manager.handle_catch(call, bot, battle)
                 
             elif action == "dungeon_switch":
-                # Switch Menu
                 markup = InlineKeyboardMarkup()
                 for i, p in enumerate(user_data['party']):
                     if p['curr_hp'] > 0:
@@ -194,7 +179,6 @@ def callback_router(call):
                 idx = int(action.split("_")[1])
                 battle['player'] = user_data['party'][idx]
                 battle['logs'].append(f"Switched to {battle['player']['name']}!")
-                # Re-render
                 text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
                 bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=dungeon_manager.get_dungeon_battle_markup(battle), parse_mode="Markdown")
         return
@@ -218,11 +202,11 @@ def callback_router(call):
         party_manager.handle_callback(call, bot)
         return
 
-    # --- ROUTE 5: BATTLE (PvP or PvE) ---
+    # --- ROUTE 5: STANDARD BATTLE (PvE & PvP) ---
     battle = database.get_battle(user_id)
     if battle and battle['active']:
         
-        # Attack (Shared)
+        # Shared Attack Logic (atk_ prefix)
         if action.startswith("atk_"):
             if battle['mode'] == 'pvp':
                 pvp_manager.handle_turn(call, bot, battle)
@@ -230,10 +214,9 @@ def callback_router(call):
                 pve_manager.handle_turn(call, bot, battle)
             return
 
-        # PvE Specifics
+        # PvE Specific Actions (Bag, Switch, Run, Catch)
         if battle['mode'] == 'pve':
             if action == "act_bag":
-                # Show simplified bag for battle
                 markup = InlineKeyboardMarkup()
                 for k, v in user_data['inventory'].items():
                     if "orb" in k and v > 0:
@@ -263,8 +246,9 @@ def callback_router(call):
             elif action.startswith("useorb_"):
                 pve_manager.handle_catch(call, bot, battle)
 
-    # --- ROUTE 6: SYSTEM ACTIONS ---
+    # --- ROUTE 6: START / CONFIRM ---
     if action == "confirm_fight":
+        # Confirms Normal PvE
         if battle:
             text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
             bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle['player']), parse_mode="Markdown")
