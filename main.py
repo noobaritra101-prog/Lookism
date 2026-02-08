@@ -253,6 +253,12 @@ def callback_router(call):
     battle = database.get_battle(user_id)
     if battle and battle['active'] and battle['mode'] == 'pve':
         
+        # 🔴 FIXED: START BATTLE CHECK
+        if action == "confirm_fight":
+            text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
+            bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle['player']), parse_mode="Markdown")
+            return
+
         # Attacks
         if action.startswith("atk_"):
             pve_manager.handle_turn(call, bot, battle)
@@ -296,13 +302,8 @@ def callback_router(call):
         pvp_manager.handle_turn(call, bot, battle)
         return
 
-    # --- 9. START / CONFIRM ---
-    if action == "confirm_fight":
-        if battle:
-            text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
-            bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle['player']), parse_mode="Markdown")
-
-    elif action.startswith("start_"):
+    # --- 9. START (For New Users) ---
+    if action.startswith("start_"):
         if user_data['party']: 
             bot.answer_callback_query(call.id, "Already have a partner!", show_alert=True)
             return
