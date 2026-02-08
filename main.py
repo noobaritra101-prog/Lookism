@@ -256,7 +256,7 @@ def callback_router(call):
         # 🔴 FIXED: START BATTLE CHECK
         if action == "confirm_fight":
             text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
-            bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_battle_markup(battle['player']), parse_mode="Markdown")
+            bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=engine.get_encounter_markup(battle['player']), parse_mode="Markdown")
             return
 
         # Attacks
