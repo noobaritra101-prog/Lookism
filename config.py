@@ -15,24 +15,22 @@ SUDO_USERS = [OWNER_ID, 7708811819]
 # ==========================================
 
 # Master Item Database
-# Types: 'orb' (Catching), 'potion' (Consumable)
-# Currency: 'gold' 🟡, 'diamond' 💎
 ITEMS = {
     # --- ORBS ---
     "basic_orb":     {"name": "💫 Basic Orb",     "type": "orb",    "power": 1.0,   "price": 200,   "currency": "gold"},
     "quick_orb":     {"name": "⚡ Quick Orb",     "type": "orb",    "power": 1.5,   "price": 500,   "currency": "gold"},
     "ultra_orb":     {"name": "🔵 Ultra Orb",     "type": "orb",    "power": 2.0,   "price": 1200,  "currency": "gold"},
     "legendary_orb": {"name": "🟡 Legendary Orb", "type": "orb",    "power": 4.0,   "price": 5000,  "currency": "gold"},
-    "mystic_orb":    {"name": "🟣 Mystic Orb",    "type": "orb",    "power": 6.0,   "price": 50,    "currency": "diamond"}, # Premium
-    "sacred_orb":    {"name": "🌟 Sacred Orb",    "type": "orb",    "power": 999.0, "price": 250,   "currency": "diamond"}, # Premium
+    "mystic_orb":    {"name": "🟣 Mystic Orb",    "type": "orb",    "power": 6.0,   "price": 50,    "currency": "diamond"}, 
+    "sacred_orb":    {"name": "🌟 Sacred Orb",    "type": "orb",    "power": 999.0, "price": 250,   "currency": "diamond"}, 
 
     # --- POTIONS ---
     "xp_potion_s":   {"name": "🧪 XP Potion (S)", "type": "potion", "xp": 100,    "price": 1000,  "currency": "gold"},
     "xp_potion_m":   {"name": "🧪 XP Potion (M)", "type": "potion", "xp": 500,    "price": 5000,  "currency": "gold"},
-    "xp_potion_l":   {"name": "🧪 XP Potion (L)", "type": "potion", "xp": 1000,   "price": 10,    "currency": "diamond"}, # Premium
+    "xp_potion_l":   {"name": "🧪 XP Potion (L)", "type": "potion", "xp": 1000,   "price": 10,    "currency": "diamond"}, 
 }
 
-# Helper Dictionaries (Derived from ITEMS for cleaner logic in other files)
+# Helper Dictionaries 
 ORBS = {k: v for k, v in ITEMS.items() if v['type'] == 'orb'}
 POTIONS = {k: v for k, v in ITEMS.items() if v['type'] == 'potion'}
 
@@ -40,10 +38,8 @@ POTIONS = {k: v for k, v in ITEMS.items() if v['type'] == 'potion'}
 # 👤 PLAYER PROGRESSION
 # ==========================================
 
-# XP required to reach next level = Current Level * 100
 PLAYER_XP_MULTIPLIER = 100 
 
-# Ranks based on Player Level
 RANKS = {
     1: "Novice Tamer",
     5: "Rookie Ranger",
@@ -54,20 +50,17 @@ RANKS = {
     100: "Mythical Deity"
 }
 
-# Rewards given when a player levels up
 LEVEL_UP_REWARDS = {
-    "gold": 500,     # Gold per level
-    "diamond": 1     # Diamonds per level
+    "gold": 500,    
+    "diamond": 1    
 }
 
 # ==========================================
-# 🐉 GAME CONSTANTS
+# 🐉 GAME CONSTANTS & ENCOUNTERS
 # ==========================================
 
-# Dungeon Trigger Chance (5%)
 DUNGEON_APPEAR_CHANCE = 0.05
 
-# Rarity Systems
 RARITY_CONFIG = {
     "Common":    {"rate": 0.60,  "mult": 1.0, "catch_rate": 40,  "color": "🟢"},
     "Rare":      {"rate": 0.30,  "mult": 1.2, "catch_rate": 25,  "color": "🟣"},
@@ -77,13 +70,22 @@ RARITY_CONFIG = {
     "Sacred":    {"rate": 0.001, "mult": 4.0, "catch_rate": 0.1, "color": "💫"}
 }
 
-ELEMENTS = ["Fire 🔥", "Water 💧", "Earth 🌿", "Wind 🌪", "Thunder ⚡", "Ice ❄️", "Light ✨", "Dark 🌑"]
+# 🔴 STRICT ELEMENT LIST
+ELEMENTS = [
+    "Fire 🔥", 
+    "Water 💧", 
+    "Electric ⚡", 
+    "Earth 🌍", 
+    "Grass 🌿", 
+    "Dark 🌑", 
+    "Light 🌟"
+]
 
 # Starter Monsters
 STARTERS = {
     "fire_slime":  {"name": "Fire Slime",  "element": "Fire 🔥",  "moves": ["Ember", "Scratch", "Growl"]},
     "water_slime": {"name": "Water Slime", "element": "Water 💧", "moves": ["Bubble", "Tackle", "Splash"]},
-    "grass_slime": {"name": "Grass Slime", "element": "Earth 🌿", "moves": ["Vine Whip", "Tackle", "Absorb"]},
+    "grass_slime": {"name": "Grass Slime", "element": "Grass 🌿", "moves": ["Vine Whip", "Tackle", "Absorb"]},
 }
 
 # ==========================================
@@ -92,8 +94,8 @@ STARTERS = {
 DUNGEONS = {
     "normal": {
         "name": "Mystic Forest",
-        "level": 5,              # Level Boost for monsters
-        "encounters": 12,        # Total fights before completion
+        "level": 5,              
+        "encounters": 12,        
         "allowed_rarities": ["Common", "Rare", "Epic", "Legendary"],
         "boss_rarity": "Legendary"
     },
@@ -110,5 +112,67 @@ DUNGEONS = {
         "encounters": 12,
         "allowed_rarities": ["Epic", "Legendary", "Mythic", "Sacred"],
         "boss_rarity": "Sacred"
+    }
+}
+
+# ==========================================
+# ⚔️ COMBAT MECHANICS
+# ==========================================
+
+TYPE_CHART = {
+    "Fire": {"Grass": 1.5, "Water": 0.75, "Earth": 0.75},
+    "Water": {"Fire": 1.5, "Earth": 1.5, "Electric": 0.75, "Grass": 0.75},
+    "Electric": {"Water": 1.5, "Earth": 0.75},
+    "Earth": {"Electric": 1.5, "Fire": 1.5, "Water": 0.75, "Grass": 0.75},
+    "Grass": {"Water": 1.5, "Earth": 1.5, "Fire": 0.75},
+    "Dark": {"Light": 2.0},
+    "Light": {"Dark": 2.0}
+}
+
+STATUS_EFFECTS = {
+    "Burn": {
+        "element": "Fire", "duration": 3, 
+        "effect": "Deals 5% max HP per turn and reduces Attack by 20%",
+        "dot": 0.05, "attack_multiplier": 0.8
+    },
+    "Drench": {
+        "element": "Water", "duration": 2, 
+        "effect": "Reduces Speed by 25% and increases Electric damage taken by 25%",
+        "speed_multiplier": 0.75, "electric_damage_taken": 1.25
+    },
+    "Stun": {
+        "element": "Electric", "duration": 2, 
+        "effect": "30% chance to skip turn and reduces Speed by 20%",
+        "skip_chance": 0.30, "speed_multiplier": 0.8
+    },
+    "Root": {
+        "element": "Earth", "duration": 3, 
+        "effect": "Prevents switching and reduces Speed by 30%",
+        "speed_multiplier": 0.7, "cannot_switch": True
+    },
+    "Poison": {
+        "element": "Grass", "duration": 4, 
+        "effect": "Deals 8% max HP per turn",
+        "dot": 0.08
+    },
+    "Blind": {
+        "element": "Dark", "duration": 3, 
+        "effect": "20% chance for attacks to miss",
+        "miss_chance": 0.20
+    },
+    "Fear": {
+        "element": "Dark", "duration": 2, 
+        "effect": "15% chance to skip turn and reduces Attack by 15%",
+        "skip_chance": 0.15, "attack_multiplier": 0.85
+    },
+    "Shield": {
+        "element": "Light", "duration": 2, 
+        "effect": "Reduces incoming damage by 25%",
+        "damage_taken_multiplier": 0.75
+    },
+    "Blessing": {
+        "element": "Light", "duration": 2, 
+        "effect": "Heals 10% max HP per turn and removes one negative status",
+        "heal": 0.10, "cleanse": True
     }
 }
