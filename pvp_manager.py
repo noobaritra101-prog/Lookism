@@ -55,7 +55,7 @@ def start_battle(call, bot):
         "active": True,
         "p1_id": p1_id,
         "p2_id": p2_id,
-        "p1_name": "Player 1", # Simplified, ideally pass name via DB or cache
+        "p1_name": "Player 1", # Default fallback
         "p2_name": call.from_user.first_name,
         "p1_pet_idx": 0,
         "p2_pet_idx": 0,
@@ -65,17 +65,65 @@ def start_battle(call, bot):
         "logs": ["🥊 The battle begins!"]
     }
     
-    # Try to extract P1's name from the original message
+    # Extract P1's name from the original message
     if call.message.reply_to_message:
         battle_data['p1_name'] = call.message.reply_to_message.from_user.first_name
         
     database.create_battle(p1_id, battle_data)
-    
     render_pvp_board(call, bot, battle_data)
 
 # ===========================
-# 🎮 PVP UI RENDERER
+# 🎨 PVP UI RENDERER (NEW AESTHETIC)
 # ===========================
+
+def generate_pvp_text(battle, override_turn_text=None):
+    """Generates the new custom PvP Board UI String."""
+    def hp_bar(curr, max_hp):
+        if max_hp <= 0: max_hp = 1
+        pct = max(0, min(1, curr / max_hp))
+        filled = int(10 * pct)
+        return "▰" * filled + "▱" * (10 - filled)
+
+    def get_status_icons(entity):
+        icons = {"Burn": "🔥", "Drench": "💧", "Stun": "⚡", "Root": "🌍", "Poison": "☠️", "Blind": "🌑", "Fear": "👻", "Shield": "🛡️", "Blessing": "✨"}
+        active = entity.get('statuses', {})
+        if not active: return ""
+        return " " + ", ".join([f"{icons.get(s, '')}{s}" for s in active.keys()])
+
+    p1 = battle['p1_pet']
+    p2 = battle['p2_pet']
+    
+    # Clean emojis out of the element for the board
+    e1 = engine.clean_element(p1.get('element', 'Normal'))
+    e2 = engine.clean_element(p2.get('element', 'Normal'))
+    
+    # Format the battle logs
+    log_text = "\n".join(battle['logs'][-4:])
+    
+    # Turn Tracker or End Message
+    turn_text = override_turn_text
+    if not turn_text:
+        turn_name = battle['p1_name'] if battle['turn'] == battle['p1_id'] else battle['p2_name']
+        turn_text = f"📍 Current Turn: {turn_name}"
+
+    return (
+        f"━━━━━⚔️ 𝗣𝘃𝗣 𝗕𝗔𝗧𝗧𝗟𝗘 ⚔️━━━━━\n"
+        f" Player 1: {battle['p1_name']}\n"
+        f"🔴 {p1['name']} 〔Lv.{p1['level']}〕\n"
+        f"❤️ HP {hp_bar(p1['curr_hp'], p1['max_hp'])} {int(p1['curr_hp'])} / {int(p1['max_hp'])}\n"
+        f"⚡ Element: {e1}\n"
+        f"🧪 Status:{get_status_icons(p1)}\n"
+        f"━━━━━━━━VS━━━━━━━━\n"
+        f" Player 2: {battle['p2_name']}\n"
+        f"🔵 {p2['name']} 〔Lv.{p2['level']}〕\n"
+        f"❤️ HP {hp_bar(p2['curr_hp'], p2['max_hp'])} {int(p2['curr_hp'])} / {int(p2['max_hp'])}\n"
+        f"⚡ Element: {e2}\n"
+        f"🧪 Status:{get_status_icons(p2)}\n\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📜 𝗕𝗔𝗧𝗧𝗟𝗘 𝗟𝗢𝗚\n\n"
+        f"{log_text}\n\n"
+        f"{turn_text}"
+    )
 
 def get_pvp_markup(battle):
     """Dynamic keyboard showing moves ONLY for the player whose turn it is."""
@@ -93,7 +141,6 @@ def get_pvp_markup(battle):
         
     while len(moves) < 3: moves.append("-")
     
-    # Use generic 'atk_' prefix so main.py router catches it
     markup.row(
         InlineKeyboardButton(f"⚔️ {moves[0]}", callback_data="atk_0"),
         InlineKeyboardButton(f"⚔️ {moves[1]}", callback_data="atk_1")
@@ -109,19 +156,12 @@ def get_pvp_markup(battle):
 
 def render_pvp_board(call, bot, battle):
     """Renders the shared battle UI."""
-    turn_name = battle['p1_name'] if battle['turn'] == battle['p1_id'] else battle['p2_name']
-    status_text = f"👉 {turn_name}'s Turn"
+    text = generate_pvp_text(battle)
     
-    text = engine.render_battle_board(
-        battle['p1_name'], battle['p1_pet'], 
-        battle['p2_pet'], battle['logs'], status_text
-    )
-    # We swap p1 and p2 visually in render_battle_board depending on who is viewing, 
-    # but for group chats, a static view is best. p1 is blue, p2 is red.
-    
+    # No markdown parse mode needed here to prevent unescaped usernames from breaking the code
     bot.edit_message_text(
         text, call.message.chat.id, call.message.message_id, 
-        reply_markup=get_pvp_markup(battle), parse_mode="Markdown"
+        reply_markup=get_pvp_markup(battle)
     )
 
 # ===========================
@@ -186,7 +226,6 @@ def handle_turn(call, bot, battle):
     if not skip_turn:
         move_idx = int(call.data.split("_")[1])
         
-        # Extract Move Data safely
         if 'moves_data' in atk_pet and move_idx < len(atk_pet['moves_data']):
             move = atk_pet['moves_data'][move_idx]
         else:
@@ -200,7 +239,7 @@ def handle_turn(call, bot, battle):
             battle['logs'].append(f"💨 {atk_pet['name']} missed!")
         else:
             def_pet['curr_hp'] -= dmg
-            log_txt = f"⚔️ {atk_pet['name']} used {move['name']} for {dmg} dmg!"
+            log_txt = f"🔥 {atk_pet['name']} used {move['name'].upper()}\n💥 {dmg} Damage Dealt!"
             if type_mult > 1.0: log_txt += " (Super Effective!)"
             elif type_mult < 1.0: log_txt += " (Not very effective...)"
             battle['logs'].append(log_txt)
@@ -214,12 +253,10 @@ def handle_turn(call, bot, battle):
     defender_wiped = False
     attacker_wiped = False
     
-    # Check if Defender died from attack
     if def_pet['curr_hp'] <= 0:
         defender_id = battle['p2_id'] if is_p1 else battle['p1_id']
         defender_wiped = auto_swap_dead_pet(defender_id, battle, not is_p1)
         
-    # Check if Attacker died from DoT (Poison/Burn)
     if atk_pet['curr_hp'] <= 0:
         attacker_id = battle['p1_id'] if is_p1 else battle['p2_id']
         attacker_wiped = auto_swap_dead_pet(attacker_id, battle, is_p1)
@@ -229,14 +266,12 @@ def handle_turn(call, bot, battle):
         battle['active'] = False
         winner_name = attacker_name if defender_wiped else defender_name
         
-        # Heal both parties completely
         for uid in [battle['p1_id'], battle['p2_id']]:
             for p in database.get_user(uid)['party']: 
                 p['curr_hp'] = p['max_hp']; p['statuses'] = {}
                 
-        # Final render without buttons
-        text = engine.render_battle_board(battle['p1_name'], battle['p1_pet'], battle['p2_pet'], battle['logs'], f"🏆 {winner_name} WINS!")
-        bot.edit_message_text(text, call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+        text = generate_pvp_text(battle, f"🏆 {winner_name} WINS!")
+        bot.edit_message_text(text, call.message.chat.id, call.message.message_id)
         database.end_battle(battle['p1_id'])
         return
 
@@ -257,7 +292,6 @@ def handle_switch_menu(call, bot, battle):
     is_p1 = (user_id == battle['p1_id'])
     active_pet = battle['p1_pet'] if is_p1 else battle['p2_pet']
     
-    # Check if Rooted
     if 'Root' in active_pet.get('statuses', {}):
         bot.answer_callback_query(call.id, "🌍 Your beast is Rooted and cannot be switched!", show_alert=True)
         return
@@ -281,7 +315,7 @@ def handle_swap(call, bot, battle):
     new_pet = user_data['party'][idx]
     
     if is_p1:
-        battle['p1_pet']['statuses'] = {} # Clear statuses on switch out
+        battle['p1_pet']['statuses'] = {} 
         battle['p1_pet_idx'] = idx
         battle['p1_pet'] = new_pet
         battle['logs'].append(f"🔄 {battle['p1_name']} switched to {new_pet['name']}!")
@@ -291,7 +325,6 @@ def handle_swap(call, bot, battle):
         battle['p2_pet'] = new_pet
         battle['logs'].append(f"🔄 {battle['p2_name']} switched to {new_pet['name']}!")
         
-    # Switching consumes a turn
     battle['turn'] = battle['p2_id'] if is_p1 else battle['p1_id']
     render_pvp_board(call, bot, battle)
 
@@ -313,6 +346,6 @@ def handle_surrender(call, bot, battle):
     for uid in [battle['p1_id'], battle['p2_id']]:
         for p in database.get_user(uid)['party']: p['curr_hp'] = p['max_hp']; p['statuses'] = {}
             
-    text = engine.render_battle_board(battle['p1_name'], battle['p1_pet'], battle['p2_pet'], battle['logs'], f"🏳️ {surrenderer} surrendered!\n🏆 {winner} WINS!")
-    bot.edit_message_text(text, call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+    text = generate_pvp_text(battle, f"🏳️ {surrenderer} surrendered!\n🏆 {winner} WINS!")
+    bot.edit_message_text(text, call.message.chat.id, call.message.message_id)
     database.end_battle(battle['p1_id'])
