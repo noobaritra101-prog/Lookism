@@ -160,7 +160,7 @@ def generate_wild_monster():
             "max_hp": hp,
             "curr_hp": hp,
             "stats": {"atk": int(50*mult), "def": int(40*mult), "spd": int(50*mult)},
-            "moves_data": [{"name": "Tackle", "power": 40, "element": "Normal", "accuracy": 100}],
+            "moves_data": [{"name": "Tackle", "power": 40, "element": "Normal", "accuracy": 100, "unlock_level": 1}],
             "statuses": {}
         }
 
@@ -222,21 +222,37 @@ def get_encounter_markup():
     return markup
 
 def get_battle_markup(pet):
+    """Dynamic keyboard that hides/locks moves based on the beast's current level."""
     markup = InlineKeyboardMarkup()
-    # Pull names from moves_data dictionary, fallback to simple 'moves' list if old save
-    if 'moves_data' in pet:
-        move_names = [m['name'] for m in pet['moves_data']]
-    else:
-        move_names = pet.get('moves', ["Hit", "Hit", "Hit"])
-        
-    while len(move_names) < 3: move_names.append("-")
     
+    # 1. Check beast level against unlock requirements
+    unlocked_moves = []
+    current_level = pet.get('level', 1)
+    
+    if 'moves_data' in pet:
+        for move in pet['moves_data']:
+            # If move has no unlock_level, assume it's unlocked at 1
+            if current_level >= move.get('unlock_level', 1):
+                unlocked_moves.append(move['name'])
+    else:
+        # Fallback for old saves
+        unlocked_moves = pet.get('moves', ["Hit"])
+
+    # 2. Pad with "🔒 Locked" if they don't have 3 unlocked moves yet
+    while len(unlocked_moves) < 3: 
+        unlocked_moves.append("🔒 Locked")
+    
+    # 3. Build the buttons. If locked, we send a dud callback.
+    btn1_data = "atk_0" if "Locked" not in unlocked_moves[0] else "ignore"
+    btn2_data = "atk_1" if "Locked" not in unlocked_moves[1] else "ignore"
+    btn3_data = "atk_2" if "Locked" not in unlocked_moves[2] else "ignore"
+
     markup.row(
-        InlineKeyboardButton(f"⚔️ {move_names[0]}", callback_data="atk_0"), 
-        InlineKeyboardButton(f"⚔️ {move_names[1]}", callback_data="atk_1")
+        InlineKeyboardButton(f"⚔️ {unlocked_moves[0]}", callback_data=btn1_data), 
+        InlineKeyboardButton(f"⚔️ {unlocked_moves[1]}", callback_data=btn2_data)
     )
     markup.row(
-        InlineKeyboardButton(f"⚔️ {move_names[2]}", callback_data="atk_2"), 
+        InlineKeyboardButton(f"⚔️ {unlocked_moves[2]}", callback_data=btn3_data), 
         InlineKeyboardButton("🔄 Switch", callback_data="act_switch")
     )
     markup.row(
