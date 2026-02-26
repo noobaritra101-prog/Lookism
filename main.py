@@ -113,25 +113,23 @@ def callback_router(call):
                 text = engine.render_battle_board(
                     call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN"
                 )
-                bot.edit_message_text(
-                    text, call.message.chat.id, call.message.message_id, 
-                    reply_markup=engine.get_battle_markup(battle['player']), parse_mode="Markdown"
-                )
+                markup = engine.get_battle_markup(battle['player'])
+                
+                # 🖼️ FIX: Update caption if it is an image, otherwise update text
+                if call.message.content_type == 'photo':
+                    bot.edit_message_caption(caption=text, chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=markup, parse_mode="Markdown")
+                else:
+                    bot.edit_message_text(text=text, chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=markup, parse_mode="Markdown")
             else:
                 bot.answer_callback_query(call.id, "⚠️ Battle expired.", show_alert=True)
             return
 
         # =========================================
-        # 🟠 PRIORITY 2: BATTLE ACTIONS (Bag, Run, Switch)
+        # 🟠 PRIORITY 2: BATTLE ACTIONS
         # =========================================
-        # We check these globally so they don't get stuck behind other logic
         
         if action == "act_bag":
-            if not battle or not battle['active']:
-                bot.answer_callback_query(call.id, "⚠️ No active battle.", show_alert=True)
-                return
-            
-            # Show Orbs
+            if not battle or not battle['active']: return
             markup = InlineKeyboardMarkup()
             has_orb = False
             for k, v in user_data['inventory'].items():
@@ -141,9 +139,7 @@ def callback_router(call):
                     has_orb = True
             
             markup.add(InlineKeyboardButton("🔙 Back", callback_data="back_to_fight"))
-            
-            if not has_orb:
-                bot.answer_callback_query(call.id, "You have no orbs!", show_alert=True)
+            if not has_orb: bot.answer_callback_query(call.id, "You have no orbs!", show_alert=True)
             
             bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=markup)
             return
@@ -151,15 +147,22 @@ def callback_router(call):
         if action.startswith("useorb_"):
             if battle and battle['active']:
                 pve_manager.handle_catch(call, bot, battle)
-            else:
-                bot.answer_callback_query(call.id, "⚠️ Battle is over.", show_alert=True)
             return
 
         if action == "act_run":
             if battle: 
                 battle['active'] = False
                 database.end_battle(user_id)
-            bot.edit_message_text("🏃 **You ran away safely.**", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
+            
+            # Escape safely whether it's an image or text
+            run_text = "🏃 **You ran away safely.**"
+            try:
+                if call.message.content_type == 'photo':
+                    bot.edit_message_caption(caption=run_text, chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="Markdown")
+                else:
+                    bot.edit_message_text(text=run_text, chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="Markdown")
+            except:
+                pass
             return
 
         if action == "back_to_fight":
@@ -175,7 +178,7 @@ def callback_router(call):
                 if battle['mode'] == 'pvp':
                     pvp_manager.handle_turn(call, bot, battle)
                 else:
-                    pve_manager.handle_turn(call, bot, battle) # Handles PvE & Dungeon attacks
+                    pve_manager.handle_turn(call, bot, battle) 
             else:
                 bot.answer_callback_query(call.id, "⚠️ Battle ended.", show_alert=True)
             return
@@ -195,29 +198,11 @@ def callback_router(call):
             return
 
         # =========================================
-        # 🔵 PRIORITY 4: DUNGEON SPECIFICS
+        # 🟣 PRIORITY 4: MENUS (Shop, Bag, Stats)
         # =========================================
-        if action.startswith("dungeon_"):
-            if "enter" in action:
-                dungeon_manager.enter_dungeon(call, bot)
-            elif battle and battle['mode'] == 'dungeon':
-                 # Route specific dungeon logic if needed, 
-                 # usually handled by standard atk/bag above unless custom UI used
-                if action == "dungeon_fight_start":
-                    text = engine.render_battle_board(call.from_user.first_name, battle['player'], battle['enemy'], battle['logs'], "YOUR TURN")
-                    bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=dungeon_manager.get_dungeon_battle_markup(battle), parse_mode="Markdown")
-            return
-
-        # =========================================
-        # 🟣 PRIORITY 5: MENUS (Shop, Bag, Stats)
-        # =========================================
-        
-        # Shop
         if action.startswith("shop_"):
             shop_manager.handle_shop_callback(call, bot)
             return
-        
-        # Bag & Items
         if action == "open_bag_menu":
             shop_manager.open_bag(call.message, bot)
             return
@@ -226,8 +211,6 @@ def callback_router(call):
             if config.ITEMS.get(item_key, {}).get('type') == 'potion':
                 profile_manager.use_item_menu(call, bot, item_key)
             return
-        
-        # Stats & Potions
         if action.startswith("stats_"):
             if "potion" in action: profile_manager.open_potion_menu(call, bot)
             elif "back" in action:
@@ -237,19 +220,8 @@ def callback_router(call):
         if action.startswith("applypot_"):
             profile_manager.apply_potion_to_beast(call, bot)
             return
-            
-        # Party
         if action.startswith("party_"):
             party_manager.handle_callback(call, bot)
-            return
-
-        # PvP Setup
-        if action.startswith("pvp_"):
-            if "accept" in action: pvp_manager.start_battle(call, bot)
-            elif "switch_menu" in action: pvp_manager.handle_switch_menu(call, bot, database.get_battle(user_id))
-            elif "doswap_" in action: pvp_manager.handle_swap(call, bot, database.get_battle(user_id))
-            elif "back" in action: pvp_manager.handle_back_to_fight(call, bot, database.get_battle(user_id))
-            elif "surrender" in action: pvp_manager.handle_surrender(call, bot, database.get_battle(user_id))
             return
 
         # Start (Selection)
@@ -263,9 +235,17 @@ def callback_router(call):
                 bot.edit_message_text(f"✅ You chose **{starter['name']}**!\nUse /hunt to start.", call.message.chat.id, call.message.message_id, parse_mode="Markdown")
             return
 
+        # PvP Setup
+        if action.startswith("pvp_"):
+            if "accept" in action: pvp_manager.start_battle(call, bot)
+            elif "switch_menu" in action: pvp_manager.handle_switch_menu(call, bot, database.get_battle(user_id))
+            elif "doswap_" in action: pvp_manager.handle_swap(call, bot, database.get_battle(user_id))
+            elif "back" in action: pvp_manager.handle_back_to_fight(call, bot, database.get_battle(user_id))
+            elif "surrender" in action: pvp_manager.handle_surrender(call, bot, database.get_battle(user_id))
+            return
+
     except Exception as e:
         print(f"ERROR in Callback: {e}")
-        # bot.answer_callback_query(call.id, "❌ An error occurred.", show_alert=True)
 
 # --- START ---
 print("Bot is running...")
