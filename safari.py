@@ -40,15 +40,24 @@ user_configs = {}
 user_tasks = {}
 temp_clients = {}
 fleet_status = {} 
-scheduler_settings = {'active': False, 'start_time': "10:00 AM", 'last_reset': None}
+system_settings = {'last_reset': None} # Global stats reset tracker
 
 # --- DATABASE SETUP & MIGRATION ---
 def init_db():
     conn = sqlite3.connect('hexabot.db')
     cursor = conn.cursor()
     cursor.execute('''CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, session TEXT, poke_list TEXT, ball TEXT, total_matched INTEGER DEFAULT 0, total_caught INTEGER DEFAULT 0, total_fled INTEGER DEFAULT 0, total_shiny INTEGER DEFAULT 0, start_time TEXT, notification_status INTEGER DEFAULT 0, group_id INTEGER DEFAULT 0)''')
-    try: cursor.execute("ALTER TABLE users ADD COLUMN daily_limit_reached INTEGER DEFAULT 0")
-    except: pass
+    
+    # Auto-Migrate: Add daily limits and personal schedules
+    columns_to_add = [
+        ("daily_limit_reached", "INTEGER DEFAULT 0"),
+        ("sched_active", "INTEGER DEFAULT 0"),
+        ("sched_time", "TEXT DEFAULT '10:00 AM'")
+    ]
+    for col, dtype in columns_to_add:
+        try: cursor.execute(f"ALTER TABLE users ADD COLUMN {col} {dtype}")
+        except: pass
+        
     cursor.execute('''CREATE TABLE IF NOT EXISTS alts (main_id INTEGER, alt_id INTEGER, status TEXT)''')
     cursor.execute('''CREATE TABLE IF NOT EXISTS catches (id INTEGER PRIMARY KEY AUTOINCREMENT, main_id INTEGER, caught_by TEXT, pokemon TEXT, shiny INTEGER, timestamp TEXT)''')
     cursor.execute('''CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)''')
@@ -75,6 +84,16 @@ def mark_limit_reached(user_id):
     cursor.execute("UPDATE users SET daily_limit_reached = 1 WHERE user_id = ?", (user_id,))
     db.commit()
     if user_id in user_configs: user_configs[user_id]['limit_reached'] = True
+
+def update_user_schedule(user_id, active=None, time_str=None):
+    cursor = db.cursor()
+    if active is not None:
+        cursor.execute("UPDATE users SET sched_active = ? WHERE user_id = ?", (active, user_id))
+        if user_id in user_configs: user_configs[user_id]['sched_active'] = bool(active)
+    if time_str is not None:
+        cursor.execute("UPDATE users SET sched_time = ? WHERE user_id = ?", (time_str, user_id))
+        if user_id in user_configs: user_configs[user_id]['sched_time'] = time_str
+    db.commit()
 
 def reset_daily_stats():
     cursor = db.cursor()
@@ -317,7 +336,7 @@ async def finalize_login(user_id, session_str):
     cursor = db.cursor()
     cursor.execute("INSERT OR REPLACE INTO users (user_id, session, poke_list, ball, start_time) VALUES (?, ?, ?, ?, ?)", (user_id, session_str, json.dumps(DEFAULT_LIST), "Safari Ball", datetime.now().isoformat()))
     db.commit()
-    user_configs[user_id] = {'list': DEFAULT_LIST, 'ball': "Safari Ball", 'hunting': False, 'mode': 'STOPPED', 'limit_reached': False, 'stats': {'total_caught': 0, 'total_fled': 0, 'total_matched':0, 'total_shiny': 0}, 'notification_status': 0, 'group_id': 0}
+    user_configs[user_id] = {'list': DEFAULT_LIST, 'ball': "Safari Ball", 'hunting': False, 'mode': 'STOPPED', 'limit_reached': False, 'stats': {'total_caught': 0, 'total_fled': 0, 'total_matched':0, 'total_shiny': 0}, 'notification_status': 0, 'group_id': 0, 'sched_active': False, 'sched_time': '10:00 AM'}
     user_tasks[user_id] = asyncio.create_task(run_userbot(user_id, session_str))
     try: await master_bot.send_message(user_id, "[+] **Website Login Successful!**")
     except: pass
@@ -428,7 +447,8 @@ async def api_user_invite(request):
 
 async def api_admin_stats(request):
     if request.headers.get('Authorization') != ADMIN_PASSWORD: return web.json_response({"error": "Unauthorized"}, status=401)
-    return web.json_response({"success": True, "total_users": len(user_configs), "active_users": sum(1 for u in user_configs.values() if u['hunting']), "total_caught": sum(u['stats']['total_caught'] for u in user_configs.values()), "scheduler": scheduler_settings['active'], "start_time": scheduler_settings['start_time']})
+    # Changed scheduler to reflect global variables for owner
+    return web.json_response({"success": True, "total_users": len(user_configs), "active_users": sum(1 for u in user_configs.values() if u['hunting']), "total_caught": sum(u['stats']['total_caught'] for u in user_configs.values())})
 
 async def api_admin_logs(request):
     if request.headers.get('Authorization') != ADMIN_PASSWORD: return web.json_response({"error": "Unauthorized"}, status=401)
@@ -455,6 +475,34 @@ async def start_web_server():
 async def cmd_weblogin(event):
     uid = event.sender_id
     await event.reply("⎔ **Safari Fleet Manager**\nClick below to securely login or access your dashboard.", buttons=[[Button.url("🌐 Access Dashboard", f"{WEBSITE_URL}?uid={uid}")]])
+
+@master_bot.on(events.NewMessage(pattern=r'/autohunt (on|off|.+)?'))
+async def cmd_autohunt(event):
+    uid = event.sender_id
+    if uid not in user_configs: return await event.reply("(!) Please /login first.")
+    
+    # Only main accounts can set a schedule (alts follow the queue)
+    if uid != get_main_for_alt(uid):
+        return await event.reply("(!) You are an Alt account. Your fleet is managed by the Main account.")
+        
+    arg = event.pattern_match.group(1)
+    if not arg: return await event.reply("Usage:\n`/autohunt on`\n`/autohunt off`\n`/autohunt 10:00 AM`")
+    
+    arg = arg.strip()
+    if arg.lower() == 'on':
+        update_user_schedule(uid, active=1)
+        await event.reply("✅ **Auto-Hunt Enabled**\nYour fleet will automatically start at your set time.")
+    elif arg.lower() == 'off':
+        update_user_schedule(uid, active=0)
+        await event.reply("❌ **Auto-Hunt Disabled**\nYour fleet will no longer start automatically.")
+    else:
+        try:
+            # Validate time format
+            datetime.strptime(arg.upper(), "%I:%M %p")
+            update_user_schedule(uid, time_str=arg.upper())
+            await event.reply(f"⏰ **Auto-Hunt Time Set:** `{arg.upper()}`\n(Make sure to turn it /autohunt on)")
+        except ValueError:
+            await event.reply("(!) Invalid Time Format. Please use `HH:MM AM/PM` (e.g., `09:30 AM`).")
 
 @master_bot.on(events.CallbackQuery(pattern=b"inv_(acc|rej)_(\d+)"))
 async def handle_invite_response(event):
@@ -483,6 +531,7 @@ async def handle_invite_response(event):
 async def cmd_safari(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.reply("(!) Please /login first.")
+    
     main_id = get_main_for_alt(uid)
     fleet_status[main_id] = True
     await advance_queue(main_id)
@@ -516,7 +565,7 @@ async def cmd_global_stats(event):
     total_users = len(user_configs)
     active_users = sum(1 for u in user_configs.values() if u['hunting'])
     total_caught = sum(u['stats']['total_caught'] for u in user_configs.values())
-    msg = (f"≡ **Global Stats (Owner)**\n━━━━━━━━━━━━━━━━━━\n» **Total Users:** {total_users}\n» **Currently Hunting:** {active_users}\n» **Total Catches:** {total_caught}\n» **Scheduler:** {'Active [ON]' if scheduler_settings['active'] else 'Inactive [OFF]'}")
+    msg = (f"≡ **Global Stats (Owner)**\n━━━━━━━━━━━━━━━━━━\n» **Total Users:** {total_users}\n» **Currently Hunting:** {active_users}\n» **Total Catches:** {total_caught}")
     await event.reply(msg)
 
 @master_bot.on(events.NewMessage(pattern='/log'))
@@ -573,17 +622,11 @@ async def cmd_allexit(event):
 async def cmd_fullexport(event):
     if event.sender_id != OWNER_ID: return
     cursor = db.cursor()
-    
-    # Export Users
     cursor.execute("SELECT * FROM users")
     users_data = [dict(zip([d[0] for d in cursor.description], row)) for row in cursor.fetchall()]
-    
-    # Export Alts
     cursor.execute("SELECT * FROM alts")
     alts_data = [dict(zip([d[0] for d in cursor.description], row)) for row in cursor.fetchall()]
-    
     export_payload = {"users": users_data, "alts": alts_data}
-    
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
         zip_file.writestr("hexabot_data.json", json.dumps(export_payload, indent=4))
@@ -597,7 +640,6 @@ async def cmd_fullimport(event):
     if not event.is_reply: return await event.reply("(!) Reply to a ZIP file.")
     reply = await event.get_reply_message()
     if not reply.document: return await event.reply("(!) No file found.")
-    
     status_msg = await event.reply("⏳ **Importing...**\nStopping active bots first...")
     try:
         if user_tasks:
@@ -614,24 +656,20 @@ async def cmd_fullimport(event):
             with z.open("hexabot_data.json") as f: data = json.load(f)
         
         cursor = db.cursor()
-        
-        # Determine format (legacy vs new fleet format)
         if isinstance(data, list): users_list, alts_list = data, []
         else: users_list, alts_list = data.get("users", []), data.get("alts", [])
         
-        # Import Users
         count = connected_count = 0
         for u in users_list:
-            cursor.execute("""INSERT OR REPLACE INTO users (user_id, session, poke_list, ball, total_matched, total_caught, total_fled, total_shiny, daily_limit_reached, start_time, notification_status, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", 
-                           (u['user_id'], u['session'], u['poke_list'], u['ball'], u['total_matched'], u['total_caught'], u['total_fled'], u.get('total_shiny', 0), u.get('daily_limit_reached', 0), u['start_time'], u['notification_status'], u['group_id']))
+            cursor.execute("""INSERT OR REPLACE INTO users (user_id, session, poke_list, ball, total_matched, total_caught, total_fled, total_shiny, daily_limit_reached, sched_active, sched_time, start_time, notification_status, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", 
+                           (u['user_id'], u['session'], u['poke_list'], u['ball'], u['total_matched'], u['total_caught'], u['total_fled'], u.get('total_shiny', 0), u.get('daily_limit_reached', 0), u.get('sched_active', 0), u.get('sched_time', '10:00 AM'), u['start_time'], u['notification_status'], u['group_id']))
             try: current_list = json.loads(u['poke_list'])
             except: current_list = DEFAULT_LIST
-            user_configs[u['user_id']] = {'list': current_list, 'ball': u['ball'], 'hunting': False, 'mode': 'STOPPED', 'limit_reached': bool(u.get('daily_limit_reached', 0)), 'stats': {'total_caught': u['total_caught'], 'total_fled': u['total_fled'], 'total_matched': u['total_matched'], 'total_shiny': u.get('total_shiny', 0)}, 'notification_status': u['notification_status'], 'group_id': u['group_id']}
+            user_configs[u['user_id']] = {'list': current_list, 'ball': u['ball'], 'hunting': False, 'mode': 'STOPPED', 'limit_reached': bool(u.get('daily_limit_reached', 0)), 'stats': {'total_caught': u['total_caught'], 'total_fled': u['total_fled'], 'total_matched': u['total_matched'], 'total_shiny': u.get('total_shiny', 0)}, 'notification_status': u['notification_status'], 'group_id': u['group_id'], 'sched_active': bool(u.get('sched_active', 0)), 'sched_time': u.get('sched_time', '10:00 AM')}
             user_tasks[u['user_id']] = asyncio.create_task(run_userbot(u['user_id'], u['session']))
             connected_count += 1; count += 1
             if connected_count % 3 == 0: await asyncio.sleep(2)
             
-        # Import Alts
         cursor.execute("DELETE FROM alts")
         for a in alts_list:
             cursor.execute("INSERT INTO alts (main_id, alt_id, status) VALUES (?, ?, ?)", (a['main_id'], a['alt_id'], a['status']))
@@ -640,52 +678,29 @@ async def cmd_fullimport(event):
         await status_msg.edit(f"[RESTORE] **Success!**\n\n» **Restored:** {count} users\n» **Active:** {connected_count} bots running\n\n_System refreshed completely._")
     except Exception as e: await status_msg.edit(f"[ERR] Import Failed: {str(e)}")
 
-@master_bot.on(events.NewMessage(pattern=r'/schedule (on|off|status)'))
-async def cmd_schedule_toggle(event):
-    if event.sender_id != OWNER_ID: return
-    arg = event.pattern_match.group(1).lower()
-    if arg == 'status':
-        is_active = get_setting('scheduler_active', 'False') == 'True'
-        start_time = get_setting('scheduler_time', '10:00 AM')
-        return await event.reply(f"[TIME] **Scheduler Status**\n━━━━━━━━━━━━━━━━━━\n» **Current Time:** `{datetime.now(IST).strftime('%I:%M %p')}`\n» **Status:** {'[ON] Active' if is_active else '[OFF] Inactive'}\n» **Start Time:** `{start_time}`\n» **Stats Reset:** `05:00 AM IST`")
-    
-    is_on = (arg == 'on')
-    set_setting('scheduler_active', str(is_on)); scheduler_settings['active'] = is_on
-    await event.reply(f"[TIME] Global Scheduler turned **{arg.upper()}** (Saved to DB).")
-
-@master_bot.on(events.NewMessage(pattern=r'/schedule_start (.+)'))
-async def cmd_sched_start(event):
-    if event.sender_id != OWNER_ID: return
-    time_str = event.pattern_match.group(1).strip().upper()
-    try:
-        datetime.strptime(time_str, "%I:%M %p")
-        set_setting('scheduler_time', time_str); scheduler_settings['start_time'] = time_str
-        await event.reply(f"[TIME] Global Start time set to: `{time_str}` (IST) and Saved.")
-    except ValueError: await event.reply("(!) Invalid Format. Use `HH:MM AM/PM` (e.g., `10:00 AM`)")
-
-# --- ROBUST SCHEDULER TASK ---
+# --- INDIVIDUAL SCHEDULER TASK ---
 async def scheduler_loop():
     while True:
         now_ist = datetime.now(IST)
         time_str = now_ist.strftime("%I:%M %p") 
         if now_ist.hour == 5 and now_ist.minute == 0:
             today_str = now_ist.strftime("%Y-%m-%d")
-            if scheduler_settings.get('last_reset') != today_str:
-                reset_daily_stats(); scheduler_settings['last_reset'] = today_str
+            if system_settings.get('last_reset') != today_str:
+                reset_daily_stats(); system_settings['last_reset'] = today_str
 
-        if scheduler_settings['active'] and time_str == scheduler_settings['start_time']:
-            for uid, config in user_configs.items():
-                if uid == get_main_for_alt(uid): # Start only "Mains", queue handles the rest
-                    fleet_status[uid] = True
-                    asyncio.create_task(advance_queue(uid))
-            await asyncio.sleep(65)
-        await asyncio.sleep(10)
+        # Iterate over all users and check their PERSONAL schedule
+        for uid, config in user_configs.items():
+            if uid == get_main_for_alt(uid): # Only process queues for Main accounts
+                if config.get('sched_active') and config.get('sched_time') == time_str:
+                    if not fleet_status.get(uid, False): # Ensure we don't start a queue already running
+                        logger.info(f"[SCHEDULER] Auto-starting fleet for {uid}")
+                        fleet_status[uid] = True
+                        asyncio.create_task(advance_queue(uid))
+                        
+        await asyncio.sleep(60) # Sleep 60 seconds so we only check once per minute
 
 # --- MAIN ---
 async def main():
-    scheduler_settings['active'] = (get_setting('scheduler_active', 'False') == 'True')
-    scheduler_settings['start_time'] = get_setting('scheduler_time', '10:00 AM')
-    
     cursor = db.cursor()
     cursor.execute("SELECT * FROM users")
     cols = [d[0] for d in cursor.description]
@@ -700,7 +715,8 @@ async def main():
         user_configs[uid] = {
             'list': current_list, 'ball': data['ball'], 'hunting': False, 'mode': 'STOPPED', 'limit_reached': limit_reached,
             'stats': {'total_caught': data['total_caught'], 'total_fled': data['total_fled'], 'total_matched': data['total_matched'], 'total_shiny': data.get('total_shiny', 0)}, 
-            'notification_status': data['notification_status'], 'group_id': data['group_id']
+            'notification_status': data['notification_status'], 'group_id': data['group_id'],
+            'sched_active': bool(data.get('sched_active', 0)), 'sched_time': data.get('sched_time', '10:00 AM')
         }
         user_tasks[uid] = asyncio.create_task(run_userbot(uid, data['session']))
     
