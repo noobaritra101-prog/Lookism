@@ -581,17 +581,24 @@ async def cmd_help(event):
 @master_bot.on(events.NewMessage(pattern=r'(?i)^/list'))
 async def view_list(event):
     uid = event.sender_id
-    if uid not in user_configs: return await event.reply("Login first.")
+    if uid not in user_configs: 
+        return await event.reply("Login first.")
     
     current_list = user_configs[uid]['list']
     formatted_list = "\n".join([f"• {p}" for p in current_list]) if current_list else "Empty"
     
-    buttons = []
-    if get_main_for_alt(uid) == uid and len(get_fleet_members(uid)) > 1:
-        buttons.append([Button.inline("Apply to all fleet members", data=b"apply_list_fleet")])
+    # Check if they are the owner AND have alts connected
+    is_main = (get_main_for_alt(uid) == uid)
+    has_alts = (len(get_fleet_members(uid)) > 1)
+    
+    # Safely send message with OR without buttons
+    if is_main and has_alts:
+        buttons = [[Button.inline("Apply to all fleet members", data=b"apply_list_fleet")]]
+        await event.reply(f"≡ **Catch List:**\n{formatted_list}", buttons=buttons)
+    else:
+        # For Alts (or Mains with no alts), completely omit the buttons parameter!
+        await event.reply(f"≡ **Catch List:**\n{formatted_list}")
         
-    await event.reply(f"≡ **Catch List:**\n{formatted_list}", buttons=buttons)
-
 @master_bot.on(events.CallbackQuery(pattern=b"apply_list_fleet"))
 async def apply_list_fleet(event):
     uid = event.sender_id
