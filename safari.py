@@ -22,7 +22,7 @@ API_ID = 26759620
 API_HASH = 'e5c2cfff7011b7fee949ed8293bafde8'
 BOT_TOKEN = '8099194577:AAEbWefIon2GS0f6xLSFietyaJuE3nxyw2g'
 OWNER_ID = 5716292610
-ADMIN_PASSWORD = "Aritra" 
+ADMIN_PASSWORD = "my_secret_admin_password_123" # Change this for your Owner Dashboard
 HEXA_ID = "HeXamonbot"
 WEBSITE_URL = "https://courageous-figolla-9d4f2b.netlify.app" 
 
@@ -176,7 +176,7 @@ async def robust_click(client, chat_id, msg_id, text_to_click):
             idx = next((i for i, b in enumerate(btns) if text_to_click.lower() in b.text.lower()), -1)
             if idx == -1: await asyncio.sleep(0.3); continue
             await msg.click(idx)
-            await asyncio.sleep(uniform(0.3, 0.6)) # Faster execution
+            await asyncio.sleep(uniform(0.3, 0.6)) # Faster execution post-click
             return True
         except FloodWaitError as e: await asyncio.sleep(e.seconds + 1.0)
         except: await asyncio.sleep(0.3)
@@ -299,6 +299,9 @@ async def run_userbot(user_id, session_str):
                 asyncio.create_task(send_hunt_loop(client, HEXA_ID, user_id))
             return
 
+        # ==================================================
+        # EXACT BATTLE / ENGAGE LOGIC STARTS HERE
+        # ==================================================
         if "✨ shiny found" in text_lower:
              update_stat(user_id, 'total_shiny')
              await send_notification(user_id, "★ **SHINY DETECTED!**\nAuto-catching process continues...")
@@ -329,24 +332,27 @@ async def run_userbot(user_id, session_str):
             config['mode'] = 'SEARCHING' # Frees the lock
             return
 
-        # --- HIGHSPEED BATTLE DETECTION ---
-        has_ball_btn = False
-        if event.message.reply_markup:
+        # --- BATTLE DETECTION (PERFECTED TIMINGS) ---
+        is_battle_screen = False
+        if text.strip().startswith("Wild"):
+            is_battle_screen = True
+        elif event.message.reply_markup:
             for row in event.message.reply_markup.rows:
                 for btn in row.buttons:
-                    if "ball" in btn.text.lower():
-                        has_ball_btn = True
+                    if "throw ball" in btn.text.lower():
+                        is_battle_screen = True
                         break
 
-        if has_ball_btn or (text.strip().startswith("Wild") and event.message.reply_markup):
+        if is_battle_screen:
+            # Safe human timings to prevent API lag/ignore from Hexamon
             if "failed" in text_lower or "broke free" in text_lower or "almost" in text_lower:
-                await asyncio.sleep(uniform(0.6, 1.2)) # Lightning fast retry
+                await asyncio.sleep(uniform(1.5, 2.5)) 
             else:
-                await asyncio.sleep(uniform(1.0, 1.8)) # Fast initial throw
+                await asyncio.sleep(uniform(2.5, 4.0)) 
             
             config['mode'] = 'ENGAGED'
             config['engage_time'] = time.time() 
-            await robust_click(client, HEXA_ID, msg_id, "ball")
+            await robust_click(client, HEXA_ID, msg_id, "Throw ball")
             return
 
         if "appeared!" in text:
