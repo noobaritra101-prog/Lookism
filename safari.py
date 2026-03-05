@@ -26,7 +26,7 @@ API_HASH = 'e5c2cfff7011b7fee949ed8293bafde8'
 BOT_TOKEN = '8099194577:AAEbWefIon2GS0f6xLSFietyaJuE3nxyw2g'
 OWNER_ID = 5716292610
 HEXA_ID = "HeXamonbot"
-ADMIN_PASSWORD = "my_secret_admin_password_123" # Change this for your web dashboard!
+ADMIN_PASSWORD = "123" # Change this for your web dashboard!
 
 DEFAULT_LIST = ["Mewtwo","Lugia","Ho-Oh","Celebi","Latias","Latios",
   "Kyogre","Groudon","Rayquaza","Jirachi","Deoxys","Dialga","Palkia",
