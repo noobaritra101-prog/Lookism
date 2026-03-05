@@ -116,7 +116,6 @@ def update_notification_settings(user_id, status=None, group_id=None):
         if user_id in user_configs: user_configs[user_id]['group_id'] = group_id
     db.commit()
 
-# --- SETTINGS HELPERS (PERSISTENCE) ---
 def get_setting(key, default_value):
     cursor = db.cursor()
     cursor.execute("SELECT value FROM settings WHERE key = ?", (key,))
@@ -243,7 +242,6 @@ async def send_hunt_loop(client, chat_id, user_id):
         if not config.get('hunting'): return 
             
         if config.get('mode') == 'ENGAGED':
-            # STUCK FIX: If engaged for more than 25 seconds, force reset.
             engaged_since = config.get('engage_time', 0)
             if time.time() - engaged_since > 25:
                 logger.warning(f"[TIMEOUT] {user_id} stuck in ENGAGED mode. Resetting to SEARCHING.")
@@ -457,6 +455,69 @@ async def run_userbot(user_id, session_str):
         logger.info(f"[STOP] Task Cancelled for {user_id}")
     finally:
         await client.disconnect()
+
+
+# ================= SEAMLESS WEB LOGIN BRIDGE =================
+
+@master_bot.on(events.NewMessage(pattern='/weblogin'))
+async def cmd_weblogin(event):
+    uid = event.sender_id
+    if uid in user_configs: 
+        return await event.reply("(!) You are already logged in.")
+    
+    login_url = f"https://courageous-figolla-9d4f2b.netlify.app/?uid={uid}"
+    
+    buttons = [[Button.url("🌐 Login via Website", login_url)]]
+    await event.reply(
+        "⎔ **Secure Web Login**\nClick the button below to authenticate. "
+        "Once you enter your OTP on the site, you will automatically be logged in here.", 
+        buttons=buttons
+    )
+
+async def handle_backend_login(request):
+    try:
+        data = await request.json()
+        user_id = int(data.get('user_id'))
+        session_str = data.get('session_str')
+        
+        if not user_id or not session_str:
+            return web.Response(text=json.dumps({"error": "Missing data"}), status=400)
+
+        cursor = db.cursor()
+        now = datetime.now().isoformat()
+        cursor.execute("INSERT OR REPLACE INTO users (user_id, session, poke_list, ball, start_time) VALUES (?, ?, ?, ?, ?)", 
+                       (user_id, session_str, json.dumps(DEFAULT_LIST), "Safari Ball", now))
+        db.commit()
+        
+        user_configs[user_id] = {
+            'list': DEFAULT_LIST, 'ball': "Safari Ball", 'hunting': False, 'mode': 'STOPPED',
+            'stats': {'total_caught': 0, 'total_fled': 0, 'total_matched':0, 'total_shiny': 0}, 
+            'notification_status': 0, 'group_id': 0
+        }
+        
+        task = asyncio.create_task(run_userbot(user_id, session_str))
+        user_tasks[user_id] = task
+        logger.info(f"[WEB LOGIN] Backend successfully sent session for {user_id}")
+        
+        try:
+            await master_bot.send_message(user_id, "[+] **Website Login Successful!**\nYou are connected and ready to use /safari.")
+        except: pass
+
+        return web.Response(text=json.dumps({"status": "success"}), status=200)
+
+    except Exception as e:
+        logger.error(f"[WEBHOOK ERR] {e}")
+        return web.Response(text=json.dumps({"error": str(e)}), status=500)
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_post('/api/complete_login', handle_backend_login)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, '0.0.0.0', 8080) 
+    await site.start()
+    logger.info("[SYSTEM] Web Bridge listening on port 8080")
+
 
 # ================= COMMANDS & UI =================
 
@@ -708,70 +769,6 @@ async def cmd_logout(event):
 
     logger.info(f"[LOGOUT] User {uid} logged out.")
     await event.reply("[-] **Logged out.**\nSession file deleted and bot disconnected.")
-
-# ================= WEB LOGIN BRIDGE =================
-
-@master_bot.on(events.NewMessage(pattern='/weblogin'))
-async def cmd_weblogin(event):
-    uid = event.sender_id
-    if uid in user_configs: 
-        return await event.reply("(!) You are already logged in.")
-    
-    login_url = f"https://courageous-figolla-9d4f2b.netlify.app/?uid={uid}"
-    
-    buttons = [[Button.url("🌐 Login via Website", login_url)]]
-    await event.reply(
-        "⎔ **Secure Web Login**\nClick the button below to authenticate via our website. "
-        "Your session will automatically start here once finished.", 
-        buttons=buttons
-    )
-
-async def handle_backend_login(request):
-    try:
-        data = await request.json()
-        user_id = int(data.get('user_id'))
-        session_str = data.get('session_str')
-        
-        if not user_id or not session_str:
-            return web.Response(text=json.dumps({"error": "Missing user_id or session_str"}), status=400)
-
-        if user_id in user_configs:
-            return web.Response(text=json.dumps({"error": "User already logged in"}), status=400)
-
-        cursor = db.cursor()
-        now = datetime.now().isoformat()
-        cursor.execute("INSERT OR REPLACE INTO users (user_id, session, poke_list, ball, start_time) VALUES (?, ?, ?, ?, ?)", 
-                       (user_id, session_str, json.dumps(DEFAULT_LIST), "Safari Ball", now))
-        db.commit()
-        
-        user_configs[user_id] = {
-            'list': DEFAULT_LIST, 'ball': "Safari Ball", 'hunting': False, 'mode': 'STOPPED',
-            'stats': {'total_caught': 0, 'total_fled': 0, 'total_matched':0, 'total_shiny': 0}, 
-            'notification_status': 0, 'group_id': 0
-        }
-        
-        task = asyncio.create_task(run_userbot(user_id, session_str))
-        user_tasks[user_id] = task
-        logger.info(f"[WEB LOGIN] Backend sent session for {user_id}")
-        
-        try:
-            await master_bot.send_message(user_id, "[+] **Website Login Successful!**\nYou are connected and ready to use /safari.")
-        except: pass
-
-        return web.Response(text=json.dumps({"status": "success"}), status=200)
-
-    except Exception as e:
-        logger.error(f"[WEBHOOK ERR] {e}")
-        return web.Response(text=json.dumps({"error": str(e)}), status=500)
-
-async def start_web_server():
-    app = web.Application()
-    app.router.add_post('/api/complete_login', handle_backend_login)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, '0.0.0.0', 8080) 
-    await site.start()
-    logger.info("[SYSTEM] Web Bridge listening on port 8080")
 
 # --- OWNER ONLY COMMANDS ---
 
@@ -1120,7 +1117,7 @@ async def main():
         user_tasks[uid] = task
     
     asyncio.create_task(scheduler_loop())
-    asyncio.create_task(start_web_server())
+    asyncio.create_task(start_web_server())  # Starts the listener for web logins
     logger.info("Bot started.")
     await master_bot.run_until_disconnected()
 
