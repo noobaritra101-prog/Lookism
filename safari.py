@@ -375,7 +375,6 @@ async def run_userbot(user_id, session_str):
 
 # ================= ALL-IN-ONE WEB API BRIDGE =================
 
-# 1. CORS Middleware (Allows Netlify to talk to this Python script)
 @web.middleware
 async def cors_middleware(request, handler):
     if request.method == 'OPTIONS':
@@ -392,7 +391,6 @@ async def cors_middleware(request, handler):
         exc.headers['Access-Control-Allow-Origin'] = '*'
         raise
 
-# 2. Complete Login Helper
 async def finalize_login(user_id, session_str):
     cursor = db.cursor()
     now = datetime.now().isoformat()
@@ -413,7 +411,6 @@ async def finalize_login(user_id, session_str):
     try: await master_bot.send_message(user_id, "[+] **Website Login Successful!**\nYou are connected and ready to use /safari.")
     except: pass
 
-# 3. API Endpoints
 async def api_start(request):
     data = await request.json()
     phone = data.get('phone', '').strip()
@@ -423,7 +420,7 @@ async def api_start(request):
     
     try:
         await client.send_code_request(phone)
-        temp_clients[phone] = client # Store client temporarily
+        temp_clients[phone] = client
         return web.json_response({"success": True, "message": "OTP sent"})
     except PhoneNumberInvalidError:
         return web.json_response({"success": False, "message": "Invalid phone number."})
@@ -447,7 +444,6 @@ async def api_verify_otp(request):
         await client.disconnect()
         del temp_clients[phone]
         
-        # We start the bot directly from here!
         await finalize_login(uid, session_string)
         return web.json_response({"success": True})
         
@@ -475,14 +471,12 @@ async def api_verify_password(request):
         await client.disconnect()
         del temp_clients[phone]
         
-        # We start the bot directly from here!
         await finalize_login(uid, session_string)
         return web.json_response({"success": True})
         
     except Exception as e:
         return web.json_response({"success": False, "message": "Wrong password."})
 
-# 4. Start the Server
 async def start_web_server():
     app = web.Application(middlewares=[cors_middleware])
     app.router.add_post('/api/start', api_start)
@@ -492,14 +486,13 @@ async def start_web_server():
     runner = web.AppRunner(app)
     await runner.setup()
     
-    # Stackhost normally assigns a PORT environment variable. If not, fallback to 8080.
     port = int(os.environ.get('PORT', 8080))
     site = web.TCPSite(runner, '0.0.0.0', port) 
     await site.start()
     logger.info(f"[SYSTEM] Internal Web API listening on port {port}")
 
 
-# ================= COMMANDS & UI =================
+# ================= USER COMMANDS & UI =================
 
 @master_bot.on(events.NewMessage(pattern='/weblogin'))
 async def cmd_weblogin(event):
@@ -513,10 +506,40 @@ async def cmd_weblogin(event):
         buttons=[[Button.url("🌐 Login via Website", login_url)]]
     )
 
+@master_bot.on(events.NewMessage(pattern='/login'))
+async def cmd_manual_login(event):
+    # Standard manual login fallback just in case the website is ever down
+    sender = event.sender_id
+    if sender in user_configs: return await event.reply("(!) Already logged in.")
+    
+    async with master_bot.conversation(sender) as conv:
+        await conv.send_message("Please send your **Phone Number** (with country code):")
+        try: phone = (await conv.get_response()).text
+        except: return
+        
+        client = TelegramClient(StringSession(), API_ID, API_HASH)
+        await client.connect()
+        
+        try:
+            await client.send_code_request(phone)
+            await conv.send_message("Please send the **OTP** code (format: 1 2 3 4 5):")
+            otp = (await conv.get_response()).text.replace(" ", "")
+            await client.sign_in(phone, otp)
+        except SessionPasswordNeededError:
+            await conv.send_message("Two-Step Verification detected. Send **Password**:")
+            pwd = (await conv.get_response()).text
+            await client.sign_in(password=pwd)
+        except Exception as e:
+            return await conv.send_message(f"[x] Error: {e}")
+        
+        sess = client.session.save()
+        await finalize_login(sender, sess)
+        await conv.send_message("[+] **Logged in successfully.**")
+
 @master_bot.on(events.NewMessage(pattern='/safari'))
 async def cmd_safari(event):
     uid = event.sender_id
-    if uid not in user_configs: return await event.reply("(!) Please /login first.")
+    if uid not in user_configs: return await event.reply("(!) Please /login or /weblogin first.")
     user_configs[uid]['hunting'] = True; user_configs[uid]['mode'] = 'SAFARI_INIT'
     await event.reply("■ **Safari Started!**\nInitiating sequence...")
     asyncio.create_task(auto_enter_loop(user_clients[uid], uid))
@@ -598,6 +621,17 @@ async def add_list(event):
                 await event.reply(f"[+] Added: {', '.join(added)}")
         except: pass
 
+@master_bot.on(events.NewMessage(pattern='/revoke'))
+async def remove_list(event):
+    uid = event.sender_id
+    if uid in user_configs:
+        try:
+            items = [x.strip().lower() for x in event.text.split('/revoke ', 1)[1].split(',') if x.strip()]
+            user_configs[uid]['list'] = [x for x in user_configs[uid]['list'] if x.lower() not in items]
+            update_db_list(uid, user_configs[uid]['list'])
+            await event.reply("[DEL] Revoked items.")
+        except: pass
+
 @master_bot.on(events.NewMessage(pattern='/logout'))
 async def cmd_logout(event):
     uid = event.sender_id
@@ -610,12 +644,214 @@ async def cmd_logout(event):
     if uid in user_configs: del user_configs[uid]
     await event.reply("[-] **Logged out.**")
 
+# ================= OWNER ONLY COMMANDS =================
+
+@master_bot.on(events.NewMessage(pattern='/stats'))
+async def cmd_global_stats(event):
+    if event.sender_id != OWNER_ID: return
+    
+    total_users = len(user_configs)
+    active_users = sum(1 for u in user_configs.values() if u['hunting'])
+    total_caught = sum(u['stats']['total_caught'] for u in user_configs.values())
+    
+    msg = (f"≡ **Global Stats (Owner)**\n"
+           f"━━━━━━━━━━━━━━━━━━\n"
+           f"» **Total Users:** {total_users}\n"
+           f"» **Currently Hunting:** {active_users}\n"
+           f"» **Total Catches:** {total_caught}\n"
+           f"» **Scheduler:** {'Active [ON]' if scheduler_settings['active'] else 'Inactive [OFF]'}")
+    await event.reply(msg)
+
+@master_bot.on(events.NewMessage(pattern='/log'))
+async def cmd_log(event):
+    if event.sender_id != OWNER_ID: return
+    
+    log_preview = "(!) No log file found."
+    if os.path.exists(LOG_FILE):
+        try:
+            with open(LOG_FILE, 'r') as f:
+                lines = f.readlines()[-15:]
+                log_preview = "".join(lines)
+        except:
+            log_preview = "Error reading log."
+
+    msg = f"**System Log** (Last 15 Lines):\n```log\n{log_preview}\n```"
+    buttons = [
+        [Button.inline("[Refresh Log]", b"refresh_log")],
+        [Button.inline("[DL] Download Full Log", b"dl_log")]
+    ]
+    await event.reply(msg, buttons=buttons)
+
+@master_bot.on(events.CallbackQuery(data=b"refresh_log"))
+async def refresh_log_handler(event):
+    if event.sender_id != OWNER_ID: return
+    if os.path.exists(LOG_FILE):
+        try:
+            with open(LOG_FILE, 'r') as f:
+                lines = f.readlines()[-15:]
+                log_preview = "".join(lines)
+        except: log_preview = "Error reading log."
+        
+        buttons = [[Button.inline("[Refresh Log]", b"refresh_log")], [Button.inline("[DL] Download Full Log", b"dl_log")]]
+        try: await event.edit(f"**System Log** (Refreshed):\n```log\n{log_preview}\n```", buttons=buttons)
+        except MessageNotModifiedError: await event.answer("Log is up to date.")
+
+@master_bot.on(events.CallbackQuery(data=b"dl_log"))
+async def download_log_handler(event):
+    if event.sender_id != OWNER_ID: return
+    if os.path.exists(LOG_FILE):
+        await event.answer("Uploading log file...")
+        await event.client.send_file(event.chat_id, LOG_FILE, caption="[FILE] **Full System Log**")
+    else: await event.answer("(!) Log file not found!", alert=True)
+
+@master_bot.on(events.NewMessage(pattern='/allsafari'))
+async def cmd_allsafari(event):
+    if event.sender_id != OWNER_ID: return
+    count = 0
+    for uid, config in user_configs.items():
+        if not config['hunting']:
+            config['hunting'] = True; config['mode'] = 'SAFARI_INIT'
+            count += 1
+            asyncio.create_task(auto_enter_loop(user_clients[uid], uid))
+    await event.reply(f">>> **Force Started** {count} bots.")
+
+@master_bot.on(events.NewMessage(pattern='/allexit'))
+async def cmd_allexit(event):
+    if event.sender_id != OWNER_ID: return
+    count = 0
+    for config in user_configs.values():
+        if config['hunting']:
+            config['hunting'] = False; config['mode'] = 'STOPPED'
+            count += 1
+    await event.reply(f"[STOP] **Force Stopped** {count} bots.")
+
+@master_bot.on(events.NewMessage(pattern='/fullexport'))
+async def cmd_fullexport(event):
+    if event.sender_id != OWNER_ID: return
+    cursor = db.cursor()
+    cursor.execute("SELECT * FROM users")
+    columns = [description[0] for description in cursor.description]
+    data = [dict(zip(columns, row)) for row in cursor.fetchall()]
+    
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
+        zip_file.writestr("hexabot_data.json", json.dumps(data, indent=4))
+    zip_buffer.seek(0)
+    zip_buffer.name = f"hexabot_backup_{datetime.now().strftime('%Y%m%d')}.zip"
+    
+    await event.reply("[SAVE] **Full Database Backup (ZIP):**", file=zip_buffer)
+
+@master_bot.on(events.NewMessage(pattern='/fullimport'))
+async def cmd_fullimport(event):
+    if event.sender_id != OWNER_ID: return
+    if not event.is_reply: return await event.reply("(!) Reply to a ZIP file.")
+    reply = await event.get_reply_message()
+    if not reply.document: return await event.reply("(!) No file found.")
+    
+    status_msg = await event.reply("⏳ **Importing...**\nStopping active bots first...")
+
+    try:
+        if user_tasks:
+            for uid, task in list(user_tasks.items()):
+                task.cancel()
+                try: await task
+                except asyncio.CancelledError: pass
+            user_tasks.clear()
+
+        if user_clients:
+            for uid, client in list(user_clients.items()):
+                try: await client.disconnect()
+                except: pass
+            user_clients.clear()
+            user_configs.clear()
+
+        file_bytes = await reply.download_media(bytes)
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
+            with z.open("hexabot_data.json") as f:
+                users = json.load(f)
+        
+        cursor = db.cursor()
+        count = connected_count = 0
+        
+        for u in users:
+            cursor.execute("""INSERT OR REPLACE INTO users 
+                              (user_id, session, poke_list, ball, total_matched, total_caught, total_fled, total_shiny, start_time, notification_status, group_id) 
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", 
+                           (u['user_id'], u['session'], u['poke_list'], u['ball'], 
+                            u['total_matched'], u['total_caught'], u['total_fled'], u.get('total_shiny', 0),
+                            u['start_time'], u['notification_status'], u['group_id']))
+            
+            try: current_list = json.loads(u['poke_list'])
+            except: current_list = DEFAULT_LIST
+            
+            user_configs[u['user_id']] = {
+                'list': current_list, 'ball': u['ball'], 'hunting': False, 'mode': 'STOPPED',
+                'stats': {'total_caught': u['total_caught'], 'total_fled': u['total_fled'], 
+                          'total_matched': u['total_matched'], 'total_shiny': u.get('total_shiny', 0)}, 
+                'notification_status': u['notification_status'], 'group_id': u['group_id']
+            }
+
+            user_tasks[u['user_id']] = asyncio.create_task(run_userbot(u['user_id'], u['session']))
+            connected_count += 1; count += 1
+            if connected_count % 3 == 0: await asyncio.sleep(2)
+
+        db.commit()
+        await status_msg.edit(f"[RESTORE] **Success!**\n\n» **Restored:** {count} users\n» **Active:** {connected_count} bots running\n\n_System refreshed completely._")
+    except Exception as e:
+        await status_msg.edit(f"[ERR] Import Failed: {str(e)}")
+
+@master_bot.on(events.NewMessage(pattern=r'/schedule (on|off|status)'))
+async def cmd_schedule_toggle(event):
+    if event.sender_id != OWNER_ID: return
+    arg = event.pattern_match.group(1).lower()
+    
+    if arg == 'status':
+        is_active = get_setting('scheduler_active', 'False') == 'True'
+        start_time = get_setting('scheduler_time', '10:00 AM')
+        now_ist = datetime.now(IST).strftime("%I:%M %p")
+        return await event.reply(f"[TIME] **Scheduler Status (IST)**\n━━━━━━━━━━━━━━━━━━\n» **Current Time:** `{now_ist}`\n» **Status:** {'[ON] Active' if is_active else '[OFF] Inactive'}\n» **Start Time:** `{start_time}`\n» **Stats Reset:** `05:00 AM IST`")
+    
+    is_on = (arg == 'on')
+    set_setting('scheduler_active', str(is_on)); scheduler_settings['active'] = is_on
+    await event.reply(f"[TIME] Scheduler turned **{arg.upper()}** (Saved to DB).")
+
+@master_bot.on(events.NewMessage(pattern=r'/schedule_start (.+)'))
+async def cmd_sched_start(event):
+    if event.sender_id != OWNER_ID: return
+    time_str = event.pattern_match.group(1).strip().upper()
+    try:
+        datetime.strptime(time_str, "%I:%M %p")
+        set_setting('scheduler_time', time_str); scheduler_settings['start_time'] = time_str
+        await event.reply(f"[TIME] Start time set to: `{time_str}` (IST) and Saved.")
+    except ValueError:
+        await event.reply("(!) Invalid Format. Use `HH:MM AM/PM` (e.g., `10:00 AM`)")
+
 @master_bot.on(events.NewMessage(pattern='/help'))
 async def cmd_help(event):
-    msg = ("⎔ **Safari Bot Interface**\n━━━━━━━━━━━━━━━━━━\n"
-           "» /safari - Start\n» /exit - Stop\n» /info - Stats\n"
-           "» /list - Catch List\n» /push <name> - Add to list\n"
-           "» /weblogin - Login via Website\n» /logout - Logout\n» /gc - Set Group")
+    msg = (
+        "⎔ **Safari Bot Interface**\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "⎔ **Hunting Controls**\n"
+        "» /safari - Start the auto-catcher\n"
+        "» /exit - Stop the auto-catcher\n"
+        "» /info - View stats (Auto-Reset 5 AM)\n\n"
+        "⎔ **List Management**\n"
+        "» /list - View Catch List\n"
+        "» /push <name> - Add to list\n"
+        "» /revoke <name> - Remove from list\n\n"
+        "⎔ **Account**\n"
+        "» /weblogin - Login via Website\n"
+        "» /login - Manual Login\n"
+        "» /logout - Delete session data\n\n"
+        "⎔ **Alerts**\n"
+        "» /gc - Set notification group\n"
+    )
+    if event.sender_id == OWNER_ID:
+        msg += ("\n⬣ **Owner Controls**\n"
+                "» /stats - Global live counts\n» /log - View logs\n"
+                "» /allsafari - Force START all\n» /allexit - Force STOP all\n"
+                "» /fullexport - Backup DB (ZIP)\n» /fullimport - Restore DB (ZIP)\n"
+                "» /schedule <on/off/status>\n» /schedule_start <HH:MM AM/PM>")
     await event.reply(msg)
 
 # --- ROBUST SCHEDULER TASK ---
