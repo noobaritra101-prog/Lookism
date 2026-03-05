@@ -245,7 +245,7 @@ async def run_userbot(user_id, session_str):
             config['hunting'] = False; config['mode'] = 'STOPPED'
             mark_limit_reached(user_id)
             logger.info(f"[STOP] Daily limit for {user_id}")
-            await send_notification(user_id, f"[!] **Limit Reached for `{user_id}`.**")
+            await send_notification(user_id, f"[!] **Limit Reached for `{my_name}`.**")
             await advance_queue(main_id)
             return
 
@@ -259,6 +259,9 @@ async def run_userbot(user_id, session_str):
                 asyncio.create_task(send_hunt_loop(client, HEXA_ID, user_id))
             return
 
+        # ==================================================
+        # EXACT BATTLE / ENGAGE LOGIC STARTS HERE
+        # ==================================================
         if "✨ shiny found" in text_lower:
              update_stat(user_id, 'total_shiny')
              await send_notification(user_id, "★ **SHINY DETECTED!**\nAuto-catching process continues...")
@@ -287,11 +290,24 @@ async def run_userbot(user_id, session_str):
             config['mode'] = 'SEARCHING'
             return
 
-        is_battle_screen = text.strip().startswith("Wild") or (event.message.reply_markup and any("throw ball" in b.text.lower() for r in event.message.reply_markup.rows for b in r.buttons))
-        if is_battle_screen:
-            await asyncio.sleep(uniform(1.5, 2.5) if "failed" in text_lower else uniform(2.5, 4.0)) 
-            config['mode'] = 'ENGAGED'; config['engage_time'] = time.time()
-            await robust_click(client, HEXA_ID, msg_id, "Throw Ball")
+        # --- BATTLE DETECTION ---
+        has_ball_btn = False
+        if event.message.reply_markup:
+            for row in event.message.reply_markup.rows:
+                for btn in row.buttons:
+                    if "ball" in btn.text.lower():
+                        has_ball_btn = True
+                        break
+
+        if has_ball_btn or (text.strip().startswith("Wild") and event.message.reply_markup):
+            if "failed" in text_lower or "broke free" in text_lower or "almost" in text_lower:
+                await asyncio.sleep(uniform(1.5, 2.5)) 
+            else:
+                await asyncio.sleep(uniform(2.5, 4.0)) 
+            
+            config['mode'] = 'ENGAGED'
+            config['engage_time'] = time.time() 
+            await robust_click(client, HEXA_ID, msg_id, "throw ball") # Specifically targets "Throw ball"
             return
 
         if "appeared!" in text:
@@ -306,12 +322,27 @@ async def run_userbot(user_id, session_str):
             if match:
                 pokemon_name = match.group(1).strip()
                 is_shiny = "✨" in text
-                if is_shiny or any(p.lower() in pokemon_name.lower() for p in config['list']):
-                    if is_shiny: update_stat(user_id, 'total_shiny')
+                
+                target_found = False
+                if is_shiny:
+                    target_found = True
+                    update_stat(user_id, 'total_shiny')
+                    await send_notification(user_id, f"★ **SHINY DETECTED: {pokemon_name}**\nAuto-Catching...")
+                else:
+                    for p in config['list']:
+                        if p.strip().lower() in pokemon_name.lower():
+                            target_found = True
+                            break
+                            
+                if target_found:
                     update_stat(user_id, 'total_matched')
-                    config['mode'] = 'ENGAGED'; config['engage_time'] = time.time()
+                    config['mode'] = 'ENGAGED'
+                    config['engage_time'] = time.time() 
                     await asyncio.sleep(uniform(1.0, 2.0))
-                    await robust_click(client, HEXA_ID, msg_id, "Engage")
+                    click_success = await robust_click(client, HEXA_ID, msg_id, "Engage")
+                    
+                    if not click_success:
+                        config['mode'] = 'SEARCHING'
             return
 
     @client.on(events.NewMessage(chats=HEXA_ID))
@@ -515,12 +546,12 @@ async def start_web_server():
 
 # ================= TELEGRAM COMMANDS =================
 
-@master_bot.on(events.NewMessage(pattern=r'/(login|weblogin|open)'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/(login|weblogin|open)'))
 async def cmd_weblogin(event):
     uid = event.sender_id
     await event.reply("⎔ **Safari Fleet Manager**\nClick below to securely login or open your dashboard.", buttons=[[Button.url("🌐 Open Dashboard", f"{WEBSITE_URL}?uid={uid}")]])
 
-@master_bot.on(events.NewMessage(pattern='/help'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/help'))
 async def cmd_help(event):
     msg = (
         "⎔ **Safari Fleet Manager**\n"
@@ -547,7 +578,7 @@ async def cmd_help(event):
     await event.reply(msg)
 
 # --- LIST SYNC COMMANDS ---
-@master_bot.on(events.NewMessage(pattern='/list'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/list'))
 async def view_list(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.reply("Login first.")
@@ -574,12 +605,12 @@ async def apply_list_fleet(event):
             update_db_list(mem, my_list)
     await event.answer("Catch list applied to all fleet members!", alert=True)
 
-@master_bot.on(events.NewMessage(pattern='/push'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/push'))
 async def add_list(event):
     uid = event.sender_id
     if uid in user_configs:
         try:
-            items = [x.strip() for x in event.text.split('/push ', 1)[1].split(',') if x.strip()]
+            items = [x.strip() for x in event.text.split(maxsplit=1)[1].split(',') if x.strip()]
             added = []
             for item in items:
                 if item.lower() not in [x.lower() for x in user_configs[uid]['list']]:
@@ -589,19 +620,19 @@ async def add_list(event):
                 await event.reply(f"[+] Added: {', '.join(added)}")
         except: pass
 
-@master_bot.on(events.NewMessage(pattern='/revoke'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/revoke'))
 async def remove_list(event):
     uid = event.sender_id
     if uid in user_configs:
         try:
-            items = [x.strip().lower() for x in event.text.split('/revoke ', 1)[1].split(',') if x.strip()]
+            items = [x.strip().lower() for x in event.text.split(maxsplit=1)[1].split(',') if x.strip()]
             user_configs[uid]['list'] = [x for x in user_configs[uid]['list'] if x.lower() not in items]
             update_db_list(uid, user_configs[uid]['list'])
             await event.reply("[DEL] Revoked items.")
         except: pass
 
 # --- FLEET NOTIFICATION COMMANDS ---
-@master_bot.on(events.NewMessage(pattern='/gc'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/gc'))
 async def cmd_gc(event):
     if event.is_private: return await event.reply("(!) Use inside Group.")
     uid = event.sender_id
@@ -620,7 +651,7 @@ async def cmd_gc(event):
     else:
         await event.reply("(!) Only Main accounts can set the fleet group.")
 
-@master_bot.on(events.NewMessage(pattern='/alert'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/alert'))
 async def cmd_alert(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.reply("(!) Please /login first.")
@@ -683,7 +714,7 @@ async def handle_invite_response(event):
         try: await master_bot.send_message(main_uid, f"❌ **{alt_name}** rejected your fleet invite.")
         except: pass
 
-@master_bot.on(events.NewMessage(pattern='/safari'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/safari'))
 async def cmd_safari(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.reply("(!) Please /login first.")
@@ -692,7 +723,7 @@ async def cmd_safari(event):
     await advance_queue(main_id)
     await event.reply("■ **Fleet Queue Started!**")
 
-@master_bot.on(events.NewMessage(pattern='/exit'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/exit'))
 async def cmd_exit(event):
     uid = event.sender_id
     main_id = get_main_for_alt(uid)
@@ -702,7 +733,7 @@ async def cmd_exit(event):
     await event.reply("□ **Fleet Stopped.**")
 
 # --- USER SCHEDULE COMMANDS ---
-@master_bot.on(events.NewMessage(pattern=r'/myschedule (on|off|status)'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/myschedule (on|off|status)'))
 async def cmd_myschedule_toggle(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.reply("(!) Please /login first.")
@@ -721,7 +752,7 @@ async def cmd_myschedule_toggle(event):
     user_configs[uid]['schedule_active'] = bool(is_on)
     await event.reply(f"[+] Your fleet schedule turned **{arg.upper()}**.")
 
-@master_bot.on(events.NewMessage(pattern=r'/myschedule_time (.+)'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/myschedule_time (.+)'))
 async def cmd_myschedule_time(event):
     uid = event.sender_id
     if uid not in user_configs: return await event.reply("(!) Please /login first.")
@@ -738,7 +769,7 @@ async def cmd_myschedule_time(event):
     except ValueError:
         await event.reply("(!) Invalid Format. Use `HH:MM AM/PM` (e.g., `10:00 AM`)")
 
-@master_bot.on(events.NewMessage(pattern='/logout'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/logout'))
 async def cmd_logout(event):
     uid = event.sender_id
     if uid in user_tasks: user_tasks[uid].cancel()
@@ -750,13 +781,13 @@ async def cmd_logout(event):
     await event.reply("[-] **Logged out.**")
 
 # ================= OWNER ONLY COMMANDS =================
-@master_bot.on(events.NewMessage(pattern='/stats'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/stats'))
 async def cmd_global_stats(event):
     if event.sender_id != OWNER_ID: return
     msg = (f"≡ **Global Stats**\n━━━━━━━━━━━━━━━━━━\n» **Total Users:** {len(user_configs)}\n» **Active Hunters:** {sum(1 for u in user_configs.values() if u['hunting'])}\n» **Total Catches:** {sum(u['stats']['total_caught'] for u in user_configs.values())}")
     await event.reply(msg)
 
-@master_bot.on(events.NewMessage(pattern='/log'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/log'))
 async def cmd_log(event):
     if event.sender_id != OWNER_ID: return
     log_preview = "(!) No log file found."
@@ -790,7 +821,7 @@ async def delete_log_handler(event):
         await event.edit("**System Log**:\n```log\nLog cleared.\n```", buttons=[[Button.inline("[Refresh]", b"refresh_log")], [Button.inline("[DL] Full Log", b"dl_log")], [Button.inline("[🗑 Delete Log]", b"del_log")]])
     else: await event.answer("No log file to delete.", alert=True)
 
-@master_bot.on(events.NewMessage(pattern='/allsafari'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/allsafari'))
 async def cmd_allsafari(event):
     if event.sender_id != OWNER_ID: return
     count = 0
@@ -801,7 +832,7 @@ async def cmd_allsafari(event):
             count += 1
     await event.reply(f">>> **Force Started** queues for {count} main accounts.")
 
-@master_bot.on(events.NewMessage(pattern='/allexit'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/allexit'))
 async def cmd_allexit(event):
     if event.sender_id != OWNER_ID: return
     for uid in user_configs.keys():
@@ -809,7 +840,7 @@ async def cmd_allexit(event):
         if uid in user_configs: user_configs[uid]['hunting'] = False; user_configs[uid]['mode'] = 'STOPPED'
     await event.reply(f"[STOP] **Force Stopped** all bots and queues.")
 
-@master_bot.on(events.NewMessage(pattern='/fullexport'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/fullexport'))
 async def cmd_fullexport(event):
     if event.sender_id != OWNER_ID: return
     cursor = db.cursor()
@@ -825,7 +856,7 @@ async def cmd_fullexport(event):
     zip_buffer.name = f"hexabot_backup_{datetime.now().strftime('%Y%m%d')}.zip"
     await event.reply("[SAVE] **Full Database Backup (ZIP):**", file=zip_buffer)
 
-@master_bot.on(events.NewMessage(pattern='/fullimport'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/fullimport'))
 async def cmd_fullimport(event):
     if event.sender_id != OWNER_ID: return
     if not event.is_reply: return await event.reply("(!) Reply to a ZIP file.")
@@ -868,7 +899,7 @@ async def cmd_fullimport(event):
         await status_msg.edit(f"[RESTORE] **Success!**\n\n» **Restored:** {count} users\n» **Active:** {connected_count} bots running")
     except Exception as e: await status_msg.edit(f"[ERR] Import Failed: {str(e)}")
 
-@master_bot.on(events.NewMessage(pattern=r'/schedule (on|off|status)'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/schedule (on|off|status)'))
 async def cmd_schedule_toggle(event):
     if event.sender_id != OWNER_ID: return
     arg = event.pattern_match.group(1).lower()
@@ -877,7 +908,7 @@ async def cmd_schedule_toggle(event):
     set_setting('scheduler_active', str(is_on)); scheduler_settings['active'] = is_on
     await event.reply(f"[TIME] Global Scheduler turned **{arg.upper()}**.")
 
-@master_bot.on(events.NewMessage(pattern=r'/schedule_start (.+)'))
+@master_bot.on(events.NewMessage(pattern=r'(?i)^/schedule_start (.+)'))
 async def cmd_sched_start(event):
     if event.sender_id != OWNER_ID: return
     time_str = event.pattern_match.group(1).strip().upper()
