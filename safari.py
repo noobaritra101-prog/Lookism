@@ -22,7 +22,7 @@ API_ID = 26759620
 API_HASH = 'e5c2cfff7011b7fee949ed8293bafde8'
 BOT_TOKEN = '8099194577:AAEbWefIon2GS0f6xLSFietyaJuE3nxyw2g'
 OWNER_ID = 5716292610
-ADMIN_PASSWORD = "Aritra" # Change this for your Owner Dashboard
+ADMIN_PASSWORD = "Aritra" 
 HEXA_ID = "HeXamonbot"
 WEBSITE_URL = "https://courageous-figolla-9d4f2b.netlify.app" 
 
@@ -31,6 +31,7 @@ LOG_FILE = "safari_bot.log"
 IST = timezone(timedelta(hours=5, minutes=30))
 
 # --- LOGGING ---
+logging.getLogger('aiohttp.access').setLevel(logging.WARNING) # Mutes web server spam
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s', level=logging.INFO, handlers=[logging.FileHandler(LOG_FILE), logging.StreamHandler()])
 logger = logging.getLogger(__name__)
 
@@ -164,18 +165,21 @@ async def send_notification(user_id, message, file_path=None):
         try: await master_bot.send_message(group_id, message, file=file_path)
         except: pass
 
+# --- FASTER ROBUST CLICKER ---
 async def robust_click(client, chat_id, msg_id, text_to_click):
     for attempt in range(4):
         try:
             msg = await client.get_messages(chat_id, ids=msg_id)
             if not msg or not msg.reply_markup:
-                await asyncio.sleep(0.5); continue
+                await asyncio.sleep(0.3); continue
             btns = [b for row in msg.reply_markup.rows for b in row.buttons]
             idx = next((i for i, b in enumerate(btns) if text_to_click.lower() in b.text.lower()), -1)
-            if idx == -1: await asyncio.sleep(0.5); continue
-            await msg.click(idx); await asyncio.sleep(uniform(0.6, 1.2)); return True
+            if idx == -1: await asyncio.sleep(0.3); continue
+            await msg.click(idx)
+            await asyncio.sleep(uniform(0.3, 0.6)) # Faster execution
+            return True
         except FloodWaitError as e: await asyncio.sleep(e.seconds + 1.0)
-        except: await asyncio.sleep(0.5)
+        except: await asyncio.sleep(0.3)
     return False
 
 async def auto_enter_loop(client, uid):
@@ -186,30 +190,66 @@ async def auto_enter_loop(client, uid):
         except: pass
         await asyncio.sleep(5)
 
+# --- REBUILT SMART HUNT LOOP ---
 async def send_hunt_loop(client, chat_id, user_id):
     try: target_id = chat_id if not isinstance(chat_id, str) else (await client.get_entity(chat_id)).id
     except: return
     await asyncio.sleep(1)
+    
     while True:
         if user_id not in user_configs: return
         config = user_configs[user_id]
         if not config.get('hunting'): return 
             
+        # SMART 1-MINUTE RECOVERY
         if config.get('mode') == 'ENGAGED':
-            if time.time() - config.get('engage_time', 0) > 25: config['mode'] = 'SEARCHING'
-            else: await asyncio.sleep(2.0); continue
+            if time.time() - config.get('engage_time', 0) > 60:
+                logger.info(f"[RECOVERY] {user_id} stuck in ENGAGED for 60s. Reading recent chat...")
+                try:
+                    msgs = await client.get_messages(chat_id, limit=2)
+                    action_taken = False
+                    for msg in msgs:
+                        if msg.reply_markup:
+                            btn_text = " ".join([b.text.lower() for r in msg.reply_markup.rows for b in r.buttons])
+                            if "ball" in btn_text:
+                                logger.info(f"[RECOVERY] Found ball button. Retrying throw for {user_id}.")
+                                config['engage_time'] = time.time()
+                                await robust_click(client, chat_id, msg.id, "ball")
+                                action_taken = True
+                                break
+                            elif "engage" in btn_text:
+                                logger.info(f"[RECOVERY] Found engage button. Retrying engage for {user_id}.")
+                                config['engage_time'] = time.time()
+                                await robust_click(client, chat_id, msg.id, "engage")
+                                action_taken = True
+                                break
+                    
+                    if not action_taken:
+                        logger.info(f"[RECOVERY] No actionable buttons found. Resetting to SEARCHING.")
+                        config['mode'] = 'SEARCHING'
+                except Exception as e:
+                    logger.error(f"[RECOVERY ERROR] {e}")
+                    config['mode'] = 'SEARCHING'
+            else:
+                await asyncio.sleep(1.0)
+            continue
 
+        # SEARCHING MODE
         try:
             msgs = await client.get_messages(chat_id, limit=1)
             if msgs and msgs[0].sender_id == target_id and "wait" in msgs[0].raw_text.lower():
-                await asyncio.sleep(uniform(2.5, 3.5)); continue
+                await asyncio.sleep(uniform(2.0, 3.0)); continue
             
             await client.send_message(chat_id, "/hunt")
-            for _ in range(20): 
+            
+            # Fast 1.5s check to see if we entered a battle
+            for _ in range(15): 
                 await asyncio.sleep(0.1)
                 if not user_configs.get(user_id, {}).get('hunting'): return
                 if user_configs.get(user_id, {}).get('mode') == 'ENGAGED': break 
-            await asyncio.sleep(uniform(2.5, 4.0)) 
+                
+            if config.get('mode') != 'ENGAGED':
+                await asyncio.sleep(uniform(2.0, 3.0)) # Faster base hunt interval
         except FloodWaitError as e: await asyncio.sleep(e.seconds + 2.0)
         except: await asyncio.sleep(2.0)
 
@@ -259,13 +299,11 @@ async def run_userbot(user_id, session_str):
                 asyncio.create_task(send_hunt_loop(client, HEXA_ID, user_id))
             return
 
-        # ==================================================
-        # EXACT BATTLE / ENGAGE LOGIC STARTS HERE
-        # ==================================================
         if "✨ shiny found" in text_lower:
              update_stat(user_id, 'total_shiny')
              await send_notification(user_id, "★ **SHINY DETECTED!**\nAuto-catching process continues...")
 
+        # --- STRICT CATCH/FLEE RELEASE LOGIC ---
         if "caught a wild" in text_lower:
             match = re.search(r"caught\s+a\s+wild\s+(.+?)[\.!]", text, re.IGNORECASE | re.DOTALL)
             poke_name = match.group(1).replace('\n', '').strip() if match else "Pokemon"
@@ -282,15 +320,16 @@ async def run_userbot(user_id, session_str):
                     os.remove(path)
                 else: await send_notification(user_id, success_msg)
             except: await send_notification(user_id, success_msg)
-            config['mode'] = 'SEARCHING'
+            
+            config['mode'] = 'SEARCHING' # Frees the lock
             return 
 
         if "wild" in text_lower and "fled" in text_lower:
             update_stat(user_id, 'total_fled')
-            config['mode'] = 'SEARCHING'
+            config['mode'] = 'SEARCHING' # Frees the lock
             return
 
-        # --- BATTLE DETECTION ---
+        # --- HIGHSPEED BATTLE DETECTION ---
         has_ball_btn = False
         if event.message.reply_markup:
             for row in event.message.reply_markup.rows:
@@ -301,13 +340,13 @@ async def run_userbot(user_id, session_str):
 
         if has_ball_btn or (text.strip().startswith("Wild") and event.message.reply_markup):
             if "failed" in text_lower or "broke free" in text_lower or "almost" in text_lower:
-                await asyncio.sleep(uniform(1.5, 2.5)) 
+                await asyncio.sleep(uniform(0.6, 1.2)) # Lightning fast retry
             else:
-                await asyncio.sleep(uniform(2.5, 4.0)) 
+                await asyncio.sleep(uniform(1.0, 1.8)) # Fast initial throw
             
             config['mode'] = 'ENGAGED'
             config['engage_time'] = time.time() 
-            await robust_click(client, HEXA_ID, msg_id, "throw ball") # Specifically targets "Throw ball"
+            await robust_click(client, HEXA_ID, msg_id, "ball")
             return
 
         if "appeared!" in text:
@@ -338,7 +377,7 @@ async def run_userbot(user_id, session_str):
                     update_stat(user_id, 'total_matched')
                     config['mode'] = 'ENGAGED'
                     config['engage_time'] = time.time() 
-                    await asyncio.sleep(uniform(1.0, 2.0))
+                    await asyncio.sleep(uniform(0.5, 1.0)) # Faster engage
                     click_success = await robust_click(client, HEXA_ID, msg_id, "Engage")
                     
                     if not click_success:
@@ -581,24 +620,17 @@ async def cmd_help(event):
 @master_bot.on(events.NewMessage(pattern=r'(?i)^/list'))
 async def view_list(event):
     uid = event.sender_id
-    if uid not in user_configs: 
-        return await event.reply("Login first.")
+    if uid not in user_configs: return await event.reply("Login first.")
     
     current_list = user_configs[uid]['list']
     formatted_list = "\n".join([f"• {p}" for p in current_list]) if current_list else "Empty"
     
-    # Check if they are the owner AND have alts connected
-    is_main = (get_main_for_alt(uid) == uid)
-    has_alts = (len(get_fleet_members(uid)) > 1)
-    
-    # Safely send message with OR without buttons
-    if is_main and has_alts:
+    buttons = None
+    if get_main_for_alt(uid) == uid and len(get_fleet_members(uid)) > 1:
         buttons = [[Button.inline("Apply to all fleet members", data=b"apply_list_fleet")]]
-        await event.reply(f"≡ **Catch List:**\n{formatted_list}", buttons=buttons)
-    else:
-        # For Alts (or Mains with no alts), completely omit the buttons parameter!
-        await event.reply(f"≡ **Catch List:**\n{formatted_list}")
         
+    await event.reply(f"≡ **Catch List:**\n{formatted_list}", buttons=buttons)
+
 @master_bot.on(events.CallbackQuery(pattern=b"apply_list_fleet"))
 async def apply_list_fleet(event):
     uid = event.sender_id
