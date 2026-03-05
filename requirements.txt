@@ -1,1 +1,8 @@
-pyTelegramBotAPI
+fastapi
+uvicorn
+httpx
+telethon
+pydantic
+telethon
+aiohttp
+cryptg
