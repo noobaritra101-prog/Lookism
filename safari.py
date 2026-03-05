@@ -24,7 +24,7 @@ BOT_TOKEN = '8099194577:AAEbWefIon2GS0f6xLSFietyaJuE3nxyw2g'
 OWNER_ID = 5716292610
 ADMIN_PASSWORD = "my_secret_admin_password_123" # Change this for your Owner Dashboard
 HEXA_ID = "HeXamonbot"
-WEBSITE_URL = "https://courageous-figolla-9d4f2b.netlify.app" # Your frontend URL
+WEBSITE_URL = "https://courageous-figolla-9d4f2b.netlify.app" 
 
 DEFAULT_LIST = ["Mewtwo","Lugia","Ho-Oh","Celebi","Latias","Latios","Kyogre","Groudon","Rayquaza","Jirachi","Deoxys","Dialga","Palkia","Regigigas","Giratina","Cresselia","Darkrai","Shaymin","Arceus","Victini","Reshiram","Zekrom","Kyurem","Keldeo","Genesect","Xerneas","Yveltal","Zygarde","Hoopa","Cosmog","Cosmoem","Solgaleo","Lunala","Necrozma","Magearna","Marshadow","Zeraora","Meltan","Melmetal","Zacian","Zamazenta","Eternatus","Kubfu","Urshifu","Glastrier","Spectrier","Calyrex","Enamorus"]
 LOG_FILE = "safari_bot.log"
@@ -48,7 +48,6 @@ def init_db():
     cursor = conn.cursor()
     cursor.execute('''CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, session TEXT, poke_list TEXT, ball TEXT, total_matched INTEGER DEFAULT 0, total_caught INTEGER DEFAULT 0, total_fled INTEGER DEFAULT 0, total_shiny INTEGER DEFAULT 0, start_time TEXT, notification_status INTEGER DEFAULT 0, group_id INTEGER DEFAULT 0)''')
     
-    # Auto-Migrate new columns
     try: cursor.execute("ALTER TABLE users ADD COLUMN daily_limit_reached INTEGER DEFAULT 0")
     except: pass
     try: cursor.execute("ALTER TABLE users ADD COLUMN schedule_active INTEGER DEFAULT 0")
@@ -82,6 +81,11 @@ def mark_limit_reached(user_id):
     cursor.execute("UPDATE users SET daily_limit_reached = 1 WHERE user_id = ?", (user_id,))
     db.commit()
     if user_id in user_configs: user_configs[user_id]['limit_reached'] = True
+
+def update_db_list(user_id, new_list):
+    cursor = db.cursor()
+    cursor.execute("UPDATE users SET poke_list = ? WHERE user_id = ?", (json.dumps(new_list), user_id))
+    db.commit()
 
 def reset_daily_stats():
     cursor = db.cursor()
@@ -140,7 +144,9 @@ async def advance_queue(main_id):
         user_configs[next_to_run]['hunting'] = True
         user_configs[next_to_run]['mode'] = 'SAFARI_INIT'
         asyncio.create_task(auto_enter_loop(user_clients[next_to_run], next_to_run))
-        try: await master_bot.send_message(main_id, f"🔄 **Queue Auto-Advance:**\nStarted hunting on account `{next_to_run}`.")
+        
+        name = user_configs.get(next_to_run, {}).get('account_name', f"Account {next_to_run}")
+        try: await master_bot.send_message(main_id, f"🔄 **Queue Auto-Advance:**\nStarted hunting on account **{name}**.")
         except: pass
     else:
         logger.info(f"[FLEET {main_id}] All accounts hit daily limit. Stopping queue.")
@@ -215,7 +221,6 @@ async def run_userbot(user_id, session_str):
         user_clients[user_id] = client
     except Exception as e: return logger.error(f"FATAL {user_id}: {e}")
 
-    # Fetch and cache the user's name exactly once when they connect
     try:
         me = await client.get_me()
         my_name = me.first_name if (me and me.first_name) else f"User {user_id}"
@@ -232,57 +237,30 @@ async def run_userbot(user_id, session_str):
         text, text_lower, msg_id = event.raw_text, event.raw_text.lower(), event.message.id
         main_id = get_main_for_alt(user_id) 
         
-        # 1. STRICT IDLE / OFF MODE FILTER
         if not config.get('hunting'):
-            if "already in the" in text_lower and "safari zone" in text_lower:
-                pass 
-            else:
-                return 
+            if "already in the" in text_lower and "safari zone" in text_lower: pass 
+            else: return 
 
-        # 2. EXIT CONDITIONS (Fleet Integrated)
-        if "already played the safari game today" in text_lower:
-            config['hunting'] = False
-            config['mode'] = 'STOPPED'
+        if any(x in text_lower for x in ["already played the safari game today", "daily hunt limit reached", "run out of safari balls"]):
+            config['hunting'] = False; config['mode'] = 'STOPPED'
             mark_limit_reached(user_id)
             logger.info(f"[STOP] Daily limit for {user_id}")
             await send_notification(user_id, f"[!] **Limit Reached for `{user_id}`.**")
             await advance_queue(main_id)
-            return
-
-        if "daily hunt limit reached" in text_lower:
-            config['hunting'] = False
-            config['mode'] = 'STOPPED'
-            mark_limit_reached(user_id)
-            logger.info(f"[STOP] Daily limit for {user_id}")
-            await send_notification(user_id, f"[!] **Limit Reached for `{user_id}`.**")
-            await advance_queue(main_id)
-            return
-
-        if "run out of safari balls" in text_lower:
-            config['hunting'] = False
-            config['mode'] = 'STOPPED'
-            logger.info(f"[STOP] No balls left for {user_id}")
-            await send_notification(user_id, "[!] **Out of Safari Balls!**")
             return
 
         if "safari game has finished" in text_lower:
-            config['hunting'] = False
-            config['mode'] = 'STOPPED'
+            config['hunting'] = False; config['mode'] = 'STOPPED'
             return await send_notification(user_id, "[!] **Session Finished!**")
         
-        # 3. AUTO-START & RESUME LOGIC
         if "already in the" in text_lower and "safari zone" in text_lower:
             if config.get('mode') == 'SAFARI_INIT' or not config.get('hunting'):
                 config['hunting'] = True; config['mode'] = 'SEARCHING'
                 asyncio.create_task(send_hunt_loop(client, HEXA_ID, user_id))
             return
 
-        # ==================================================
-        # EXACT BATTLE / ENGAGE LOGIC STARTS HERE
-        # ==================================================
         if "✨ shiny found" in text_lower:
              update_stat(user_id, 'total_shiny')
-             logger.info(f"[SHINY] Shiny indicator found for {user_id}!")
              await send_notification(user_id, "★ **SHINY DETECTED!**\nAuto-catching process continues...")
 
         if "caught a wild" in text_lower:
@@ -291,7 +269,7 @@ async def run_userbot(user_id, session_str):
             is_shiny = "✨" in text_lower
             
             update_stat(user_id, 'total_caught')
-            log_catch(main_id, my_name, poke_name, is_shiny) # Sends to Fleet Web Dashboard
+            log_catch(main_id, my_name, poke_name, is_shiny) 
             
             success_msg = f"**{poke_name} Caught successfully**"
             try:
@@ -312,8 +290,7 @@ async def run_userbot(user_id, session_str):
         is_battle_screen = text.strip().startswith("Wild") or (event.message.reply_markup and any("throw ball" in b.text.lower() for r in event.message.reply_markup.rows for b in r.buttons))
         if is_battle_screen:
             await asyncio.sleep(uniform(1.5, 2.5) if "failed" in text_lower else uniform(2.5, 4.0)) 
-            config['mode'] = 'ENGAGED'
-            config['engage_time'] = time.time() # Prevents freeze bug
+            config['mode'] = 'ENGAGED'; config['engage_time'] = time.time()
             await robust_click(client, HEXA_ID, msg_id, "Throw Ball")
             return
 
@@ -321,9 +298,9 @@ async def run_userbot(user_id, session_str):
             if "limit:" in text_lower:
                  match = re.search(r"limit:\s*(\d+)/(\d+)", text_lower)
                  if match and int(match.group(1)) >= int(match.group(2)):
-                    config['hunting'] = False; mark_limit_reached(user_id) # Alerts Fleet Manager
-                    await advance_queue(main_id) # Starts next Alt immediately
-                    return # Exits loop so we don't try to catch it
+                    config['hunting'] = False; mark_limit_reached(user_id)
+                    await advance_queue(main_id)
+                    return 
 
             match = re.search(r"wild\s+(.+?)\s+\(Lv", text, re.IGNORECASE)
             if match:
@@ -332,8 +309,7 @@ async def run_userbot(user_id, session_str):
                 if is_shiny or any(p.lower() in pokemon_name.lower() for p in config['list']):
                     if is_shiny: update_stat(user_id, 'total_shiny')
                     update_stat(user_id, 'total_matched')
-                    config['mode'] = 'ENGAGED'
-                    config['engage_time'] = time.time() # Prevents freeze bug
+                    config['mode'] = 'ENGAGED'; config['engage_time'] = time.time()
                     await asyncio.sleep(uniform(1.0, 2.0))
                     await robust_click(client, HEXA_ID, msg_id, "Engage")
             return
@@ -412,12 +388,19 @@ async def api_user_data(request):
     queue_data = []
     active_name = None
     
+    fleet_matched = 0
+    fleet_caught = 0
+    fleet_fled = 0
+    
     for member_id in fleet:
         status = "Waiting"
-        # Fetch the real name securely cached in memory
         name = user_configs.get(member_id, {}).get('account_name', f"Account {member_id}")
         
         if member_id in user_configs:
+            fleet_matched += user_configs[member_id]['stats']['total_matched']
+            fleet_caught += user_configs[member_id]['stats']['total_caught']
+            fleet_fled += user_configs[member_id]['stats']['total_fled']
+            
             if user_configs[member_id]['limit_reached']: status = "Limit Reached"
             elif user_configs[member_id]['hunting']: 
                 status = "Hunting"
@@ -433,7 +416,8 @@ async def api_user_data(request):
         "success": True, "queue_active": fleet_status.get(uid, False), "current_active_name": active_name, 
         "queue": queue_data, "catches": catches,
         "schedule_active": user_configs[uid].get('schedule_active', False),
-        "schedule_time": user_configs[uid].get('schedule_time', '10:00 AM')
+        "schedule_time": user_configs[uid].get('schedule_time', '10:00 AM'),
+        "fleet_stats": { "matched": fleet_matched, "caught": fleet_caught, "fled": fleet_fled }
     })
 
 async def api_user_queue_control(request):
@@ -447,6 +431,23 @@ async def api_user_queue_control(request):
         for member_id in get_fleet_members(uid):
             if member_id in user_configs:
                 user_configs[member_id]['hunting'] = False; user_configs[member_id]['mode'] = 'STOPPED'
+    return web.json_response({"success": True})
+
+async def api_user_schedule(request):
+    data = await request.json()
+    uid = int(data.get('uid'))
+    schedule_active = data.get('schedule_active')
+    schedule_time = data.get('schedule_time')
+    
+    if uid not in user_configs: return web.json_response({"success": False})
+    if get_main_for_alt(uid) != uid: return web.json_response({"success": False, "message": "Only main account can set schedule"})
+    
+    cursor = db.cursor()
+    cursor.execute("UPDATE users SET schedule_active = ?, schedule_time = ? WHERE user_id = ?", (int(schedule_active), schedule_time, uid))
+    db.commit()
+    
+    user_configs[uid]['schedule_active'] = schedule_active
+    user_configs[uid]['schedule_time'] = schedule_time
     return web.json_response({"success": True})
 
 async def api_available_alts(request):
@@ -472,8 +473,7 @@ async def api_user_invite(request):
 
     cursor = db.cursor()
     cursor.execute("SELECT status FROM alts WHERE main_id = ? AND alt_id = ?", (main_uid, alt_uid))
-    existing = cursor.fetchone()
-    if existing: return web.json_response({"success": False, "message": f"Account is already {existing[0]}."})
+    if cursor.fetchone(): return web.json_response({"success": False, "message": "Account is already linked or pending."})
 
     cursor.execute("INSERT INTO alts (main_id, alt_id, status) VALUES (?, ?, 'pending')", (main_uid, alt_uid))
     db.commit()
@@ -503,6 +503,7 @@ async def start_web_server():
     app.router.add_post('/api/verify_password', api_verify_password)
     app.router.add_get('/api/user/data', api_user_data)
     app.router.add_post('/api/user/queue_control', api_user_queue_control)
+    app.router.add_post('/api/user/schedule', api_user_schedule)
     app.router.add_get('/api/user/available_alts', api_available_alts)
     app.router.add_post('/api/user/invite_alt', api_user_invite)
     app.router.add_get('/api/admin/stats', api_admin_stats)
@@ -517,10 +518,7 @@ async def start_web_server():
 @master_bot.on(events.NewMessage(pattern=r'/(login|weblogin|open)'))
 async def cmd_weblogin(event):
     uid = event.sender_id
-    await event.reply(
-        "⎔ **Safari Fleet Manager**\nClick below to securely login or open your dashboard.", 
-        buttons=[[Button.url("🌐 Open Dashboard", f"{WEBSITE_URL}?uid={uid}")]]
-    )
+    await event.reply("⎔ **Safari Fleet Manager**\nClick below to securely login or open your dashboard.", buttons=[[Button.url("🌐 Open Dashboard", f"{WEBSITE_URL}?uid={uid}")]])
 
 @master_bot.on(events.NewMessage(pattern='/help'))
 async def cmd_help(event):
@@ -533,6 +531,11 @@ async def cmd_help(event):
         "» /exit - Stop the fleet queue\n"
         "» /myschedule <on/off/status> - Fleet schedule\n"
         "» /myschedule_time <HH:MM AM/PM> - Set time\n"
+        "» /list - View Catch List\n"
+        "» /push <name1, name2> - Add to list\n"
+        "» /revoke <name1, name2> - Remove from list\n"
+        "» /gc - Set notification group (Applies to Fleet)\n"
+        "» /alert - Toggle Group Broadcasts (Applies to Fleet)\n"
         "» /logout - Unlink account\n"
     )
     if event.sender_id == OWNER_ID:
@@ -543,6 +546,118 @@ async def cmd_help(event):
                 "» /schedule <on/off/status>\n» /schedule_start <HH:MM AM/PM>")
     await event.reply(msg)
 
+# --- LIST SYNC COMMANDS ---
+@master_bot.on(events.NewMessage(pattern='/list'))
+async def view_list(event):
+    uid = event.sender_id
+    if uid not in user_configs: return await event.reply("Login first.")
+    
+    current_list = user_configs[uid]['list']
+    formatted_list = "\n".join([f"• {p}" for p in current_list]) if current_list else "Empty"
+    
+    buttons = []
+    if get_main_for_alt(uid) == uid and len(get_fleet_members(uid)) > 1:
+        buttons.append([Button.inline("Apply to all fleet members", data=b"apply_list_fleet")])
+        
+    await event.reply(f"≡ **Catch List:**\n{formatted_list}", buttons=buttons)
+
+@master_bot.on(events.CallbackQuery(pattern=b"apply_list_fleet"))
+async def apply_list_fleet(event):
+    uid = event.sender_id
+    if get_main_for_alt(uid) != uid: return await event.answer("Only Main accounts can do this.", alert=True)
+    
+    my_list = user_configs[uid]['list']
+    fleet = get_fleet_members(uid)
+    for mem in fleet:
+        if mem != uid and mem in user_configs:
+            user_configs[mem]['list'] = my_list.copy()
+            update_db_list(mem, my_list)
+    await event.answer("Catch list applied to all fleet members!", alert=True)
+
+@master_bot.on(events.NewMessage(pattern='/push'))
+async def add_list(event):
+    uid = event.sender_id
+    if uid in user_configs:
+        try:
+            items = [x.strip() for x in event.text.split('/push ', 1)[1].split(',') if x.strip()]
+            added = []
+            for item in items:
+                if item.lower() not in [x.lower() for x in user_configs[uid]['list']]:
+                    user_configs[uid]['list'].append(item); added.append(item)
+            if added:
+                update_db_list(uid, user_configs[uid]['list'])
+                await event.reply(f"[+] Added: {', '.join(added)}")
+        except: pass
+
+@master_bot.on(events.NewMessage(pattern='/revoke'))
+async def remove_list(event):
+    uid = event.sender_id
+    if uid in user_configs:
+        try:
+            items = [x.strip().lower() for x in event.text.split('/revoke ', 1)[1].split(',') if x.strip()]
+            user_configs[uid]['list'] = [x for x in user_configs[uid]['list'] if x.lower() not in items]
+            update_db_list(uid, user_configs[uid]['list'])
+            await event.reply("[DEL] Revoked items.")
+        except: pass
+
+# --- FLEET NOTIFICATION COMMANDS ---
+@master_bot.on(events.NewMessage(pattern='/gc'))
+async def cmd_gc(event):
+    if event.is_private: return await event.reply("(!) Use inside Group.")
+    uid = event.sender_id
+    main_id = get_main_for_alt(uid)
+    gid = event.chat_id
+    
+    if uid == main_id:
+        fleet = get_fleet_members(uid)
+        cursor = db.cursor()
+        for mem in fleet:
+            if mem in user_configs:
+                cursor.execute("UPDATE users SET group_id = ? WHERE user_id = ?", (gid, mem))
+                user_configs[mem]['group_id'] = gid
+        db.commit()
+        await event.reply(f"[+] **Group Linked!**\nNotifications for your entire fleet set here.")
+    else:
+        await event.reply("(!) Only Main accounts can set the fleet group.")
+
+@master_bot.on(events.NewMessage(pattern='/alert'))
+async def cmd_alert(event):
+    uid = event.sender_id
+    if uid not in user_configs: return await event.reply("(!) Please /login first.")
+    main_id = get_main_for_alt(uid)
+    if uid != main_id: return await event.reply("(!) Only Main accounts can toggle fleet alerts.")
+    
+    current_status = user_configs[uid]['notification_status']
+    status_text = "DM + Group [!]" if current_status == 1 else "DM Only [x]"
+    btn_text = "Switch to DM Only" if current_status == 1 else "Switch to DM + Group"
+    
+    msg = (f"⎔ **Fleet Notification Settings**\n━━━━━━━━━━━━━━━━━━\n» **Current Mode:** {status_text}\nUse the button below to toggle broadcasts for the whole fleet.")
+    await event.reply(msg, buttons=[Button.inline(btn_text, b"toggle_alert_btn")])
+
+@master_bot.on(events.CallbackQuery(pattern=b"toggle_alert_btn"))
+async def alert_toggle_handler(event):
+    uid = event.sender_id
+    main_id = get_main_for_alt(uid)
+    if uid != main_id: return await event.answer("Not authorized.", alert=True)
+    
+    curr = user_configs[uid]['notification_status']
+    new_status = 1 if curr == 0 else 0
+    
+    fleet = get_fleet_members(uid)
+    cursor = db.cursor()
+    for mem in fleet:
+        if mem in user_configs:
+            cursor.execute("UPDATE users SET notification_status = ? WHERE user_id = ?", (new_status, mem))
+            user_configs[mem]['notification_status'] = new_status
+    db.commit()
+    
+    status_text = "DM + Group [!]" if new_status == 1 else "DM Only [x]"
+    btn_text = "Switch to DM Only" if new_status == 1 else "Switch to DM + Group"
+    msg = (f"⎔ **Fleet Notification Settings**\n━━━━━━━━━━━━━━━━━━\n» **Current Mode:** {status_text}\nUse the button below to toggle broadcasts for the whole fleet.")
+    await event.edit(msg, buttons=[Button.inline(btn_text, b"toggle_alert_btn")])
+    await event.answer(f"Fleet alerts set to: {'DM + Group' if new_status == 1 else 'DM Only'}")
+
+# --- INVITE RESPONSE ---
 @master_bot.on(events.CallbackQuery(pattern=b"inv_(acc|rej)_(\d+)"))
 async def handle_invite_response(event):
     alt_uid = event.sender_id
@@ -553,17 +668,19 @@ async def handle_invite_response(event):
     cursor.execute("SELECT * FROM alts WHERE main_id = ? AND alt_id = ? AND status = 'pending'", (main_uid, alt_uid))
     if not cursor.fetchone(): return await event.answer("(!) Invite expired or already answered.", alert=True)
     
+    alt_name = user_configs.get(alt_uid, {}).get('account_name', f"User {alt_uid}")
+    
     if action == "acc":
         cursor.execute("UPDATE alts SET status = 'approved' WHERE main_id = ? AND alt_id = ?", (main_uid, alt_uid))
         db.commit()
         await event.edit("✅ **Account Linked!**\nYou are now part of their Fleet Queue.")
-        try: await master_bot.send_message(main_uid, f"✅ **{alt_uid}** accepted your fleet invite!")
+        try: await master_bot.send_message(main_uid, f"✅ **{alt_name}** accepted your fleet invite!")
         except: pass
     else:
         cursor.execute("DELETE FROM alts WHERE main_id = ? AND alt_id = ?", (main_uid, alt_uid))
         db.commit()
         await event.edit("❌ **Invite Rejected.**")
-        try: await master_bot.send_message(main_uid, f"❌ **{alt_uid}** rejected your fleet invite.")
+        try: await master_bot.send_message(main_uid, f"❌ **{alt_name}** rejected your fleet invite.")
         except: pass
 
 @master_bot.on(events.NewMessage(pattern='/safari'))
@@ -647,7 +764,7 @@ async def cmd_log(event):
         try:
             with open(LOG_FILE, 'r') as f: log_preview = "".join(f.readlines()[-15:])
         except: log_preview = "Error reading log."
-    await event.reply(f"**System Log**:\n```log\n{log_preview}\n```", buttons=[[Button.inline("[Refresh]", b"refresh_log")], [Button.inline("[DL] Full Log", b"dl_log")]])
+    await event.reply(f"**System Log**:\n```log\n{log_preview}\n```", buttons=[[Button.inline("[Refresh]", b"refresh_log")], [Button.inline("[DL] Full Log", b"dl_log")], [Button.inline("[🗑 Delete Log]", b"del_log")]])
 
 @master_bot.on(events.CallbackQuery(data=b"refresh_log"))
 async def refresh_log_handler(event):
@@ -655,7 +772,7 @@ async def refresh_log_handler(event):
     if os.path.exists(LOG_FILE):
         try:
             with open(LOG_FILE, 'r') as f: log_preview = "".join(f.readlines()[-15:])
-            await event.edit(f"**System Log**:\n```log\n{log_preview}\n```", buttons=[[Button.inline("[Refresh]", b"refresh_log")], [Button.inline("[DL] Full Log", b"dl_log")]])
+            await event.edit(f"**System Log**:\n```log\n{log_preview}\n```", buttons=[[Button.inline("[Refresh]", b"refresh_log")], [Button.inline("[DL] Full Log", b"dl_log")], [Button.inline("[🗑 Delete Log]", b"del_log")]])
         except MessageNotModifiedError: await event.answer("Log is up to date.")
 
 @master_bot.on(events.CallbackQuery(data=b"dl_log"))
@@ -663,6 +780,15 @@ async def download_log_handler(event):
     if event.sender_id != OWNER_ID: return
     if os.path.exists(LOG_FILE): await event.client.send_file(event.chat_id, LOG_FILE, caption="[FILE] **System Log**")
     else: await event.answer("(!) Log file not found!", alert=True)
+
+@master_bot.on(events.CallbackQuery(data=b"del_log"))
+async def delete_log_handler(event):
+    if event.sender_id != OWNER_ID: return
+    if os.path.exists(LOG_FILE):
+        open(LOG_FILE, 'w').close()
+        await event.answer("Log file cleared!")
+        await event.edit("**System Log**:\n```log\nLog cleared.\n```", buttons=[[Button.inline("[Refresh]", b"refresh_log")], [Button.inline("[DL] Full Log", b"dl_log")], [Button.inline("[🗑 Delete Log]", b"del_log")]])
+    else: await event.answer("No log file to delete.", alert=True)
 
 @master_bot.on(events.NewMessage(pattern='/allsafari'))
 async def cmd_allsafari(event):
@@ -773,11 +899,9 @@ async def scheduler_loop():
             last_minute = current_minute
             triggered_mains = set()
 
-            # 1. Daily Stat Reset at 5:00 AM IST
             if now_ist.hour == 5 and now_ist.minute == 0:
                 reset_daily_stats()
 
-            # 2. Global Owner Schedule Check
             if scheduler_settings['active'] and time_str == scheduler_settings['start_time']:
                 for uid in user_configs:
                     if uid == get_main_for_alt(uid): 
@@ -785,7 +909,6 @@ async def scheduler_loop():
                         asyncio.create_task(advance_queue(uid))
                         triggered_mains.add(uid)
 
-            # 3. Individual User Schedule Check
             for uid, config in user_configs.items():
                 if uid == get_main_for_alt(uid) and uid not in triggered_mains:
                     if config.get('schedule_active') and time_str == config.get('schedule_time'):
