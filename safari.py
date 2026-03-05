@@ -22,7 +22,7 @@ API_ID = 26759620
 API_HASH = 'e5c2cfff7011b7fee949ed8293bafde8'
 BOT_TOKEN = '8099194577:AAEbWefIon2GS0f6xLSFietyaJuE3nxyw2g'
 OWNER_ID = 5716292610
-ADMIN_PASSWORD = "Aritra" # Change this for your Owner Dashboard
+ADMIN_PASSWORD = "my_secret_admin_password_123" # Change this for your Owner Dashboard
 HEXA_ID = "HeXamonbot"
 WEBSITE_URL = "https://courageous-figolla-9d4f2b.netlify.app" # Your frontend URL
 
@@ -225,73 +225,153 @@ async def run_userbot(user_id, session_str):
         text, text_lower, msg_id = event.raw_text, event.raw_text.lower(), event.message.id
         main_id = get_main_for_alt(user_id) 
         
+        # 1. STRICT IDLE / OFF MODE FILTER
         if not config.get('hunting'):
-            if "already in the" in text_lower and "safari zone" in text_lower: pass 
-            else: return 
+            if "already in the" in text_lower and "safari zone" in text_lower:
+                pass 
+            else:
+                return 
 
-        if any(x in text_lower for x in ["already played the safari game today", "daily hunt limit reached", "run out of safari balls"]):
-            config['hunting'] = False; config['mode'] = 'STOPPED'
+        # 2. EXIT CONDITIONS (Fleet Integrated)
+        if "already played the safari game today" in text_lower:
+            config['hunting'] = False
+            config['mode'] = 'STOPPED'
             mark_limit_reached(user_id)
-            await send_notification(user_id, f"[!] **Limit Reached for `{user_id}`.**")
+            logger.info(f"[STOP] Daily limit (already played) for {user_id}")
+            await send_notification(user_id, "[!] **Daily Limit Reached!**\nAuto-stopper triggered.")
             await advance_queue(main_id)
             return
 
+        if "daily hunt limit reached" in text_lower:
+            config['hunting'] = False
+            config['mode'] = 'STOPPED'
+            mark_limit_reached(user_id)
+            logger.info(f"[STOP] Daily hunt limit reached for {user_id}")
+            await send_notification(user_id, "[!] **Daily Hunt Limit Reached!**\nAuto-stopper triggered.")
+            await advance_queue(main_id)
+            return
+
+        if "run out of safari balls" in text_lower:
+            config['hunting'] = False
+            config['mode'] = 'STOPPED'
+            logger.info(f"[STOP] No balls left for {user_id}")
+            await send_notification(user_id, "[!] **Out of Safari Balls!**")
+            return
+
         if "safari game has finished" in text_lower:
-            config['hunting'] = False; config['mode'] = 'STOPPED'
-            return await send_notification(user_id, "[!] **Session Finished!**")
+            config['hunting'] = False
+            config['mode'] = 'STOPPED'
+            logger.info(f"[STOP] Session finished for {user_id}")
+            await send_notification(user_id, "[!] **Safari Session Finished!**")
+            return
         
+        # 3. AUTO-START & RESUME LOGIC
         if "already in the" in text_lower and "safari zone" in text_lower:
             if config.get('mode') == 'SAFARI_INIT' or not config.get('hunting'):
-                config['hunting'] = True; config['mode'] = 'SEARCHING'
+                logger.info(f"[INIT] 'Already in Safari' detected for {user_id}. Auto-starting.")
+                config['hunting'] = True
+                config['mode'] = 'SEARCHING'
+                await send_notification(user_id, "[+] **Resumed Safari Session!**")
                 asyncio.create_task(send_hunt_loop(client, HEXA_ID, user_id))
             return
 
-        if config.get('mode') != 'ENGAGED': return
-
+        # ==================================================
+        # YOUR EXACT BATTLE / ENGAGE LOGIC STARTS HERE
+        # ==================================================
         if "✨ shiny found" in text_lower:
              update_stat(user_id, 'total_shiny')
+             logger.info(f"[SHINY] Shiny indicator found for {user_id}!")
+             await send_notification(user_id, "★ **SHINY DETECTED!**\nAuto-catching process continues...")
 
         if "caught a wild" in text_lower:
             match = re.search(r"caught\s+a\s+wild\s+(.+?)[\.!]", text, re.IGNORECASE | re.DOTALL)
             poke_name = match.group(1).replace('\n', '').strip() if match else "Pokemon"
-            is_shiny = "✨" in text_lower
-            
             update_stat(user_id, 'total_caught')
-            log_catch(main_id, my_name, poke_name, is_shiny) 
+            logger.info(f"[CATCH] [+] {user_id} caught {poke_name}")
             
+            is_shiny = "✨" in text_lower
+            log_catch(main_id, my_name, poke_name, is_shiny) # Sends to Fleet Web Dashboard
+            
+            success_msg = f"**{poke_name} Caught successfully**"
+            try:
+                if event.message.media:
+                    path = await client.download_media(event.message)
+                    await send_notification(user_id, success_msg, path)
+                    os.remove(path)
+                else:
+                    await send_notification(user_id, success_msg)
+            except: 
+                await send_notification(user_id, success_msg)
             config['mode'] = 'SEARCHING'
             return 
 
         if "wild" in text_lower and "fled" in text_lower:
             update_stat(user_id, 'total_fled')
+            logger.info(f"[FLED] Pokemon fled from {user_id}")
             config['mode'] = 'SEARCHING'
             return
 
-        is_battle_screen = text.strip().startswith("Wild") or (event.message.reply_markup and any("throw ball" in b.text.lower() for r in event.message.reply_markup.rows for b in r.buttons))
+        is_battle_screen = False
+        if text.strip().startswith("Wild"):
+            is_battle_screen = True
+        elif event.message.reply_markup: 
+            for row in event.message.reply_markup.rows:
+                for btn in row.buttons:
+                    if "throw ball" in btn.text.lower():
+                        is_battle_screen = True
+                        break
+
         if is_battle_screen:
-            await asyncio.sleep(uniform(1.5, 2.5) if "failed" in text_lower else uniform(2.5, 4.0)) 
-            config['mode'] = 'ENGAGED'; config['engage_time'] = time.time()
+            logger.info(f"[BATTLE] Screen detected for {user_id}")
+            if "failed" in text_lower:
+                await asyncio.sleep(uniform(1.5, 2.5)) 
+            else:
+                await asyncio.sleep(uniform(2.5, 4.0)) 
+            config['mode'] = 'ENGAGED'
+            config['engage_time'] = time.time() # Prevents freeze bug
             await robust_click(client, HEXA_ID, msg_id, "Throw Ball")
             return
 
         if "appeared!" in text:
             if "limit:" in text_lower:
                  match = re.search(r"limit:\s*(\d+)/(\d+)", text_lower)
-                 if match and int(match.group(1)) >= int(match.group(2)):
-                    config['hunting'] = False; mark_limit_reached(user_id)
-                    await advance_queue(main_id)
-                    return 
+                 if match:
+                    curr, limit = int(match.group(1)), int(match.group(2))
+                    if curr >= limit and config['hunting']: 
+                        config['hunting'] = False
+                        mark_limit_reached(user_id) # Alerts Fleet Manager
+                        logger.info(f"[LIMIT] Catch limit reached for {user_id}")
+                        await send_notification(user_id, f"[!] **Limit Reached ({curr}/{limit})**")
+                        await advance_queue(main_id) # Starts next Alt immediately
+                        return # Exits loop so we don't try to catch it
 
             match = re.search(r"wild\s+(.+?)\s+\(Lv", text, re.IGNORECASE)
             if match:
                 pokemon_name = match.group(1).strip()
-                is_shiny = "✨" in text
-                if is_shiny or any(p.lower() in pokemon_name.lower() for p in config['list']):
-                    if is_shiny: update_stat(user_id, 'total_shiny')
+                is_shiny = "✨" in pokemon_name or "✨" in text
+                target_found = False
+                
+                if is_shiny:
+                    target_found = True
+                    update_stat(user_id, 'total_shiny')
+                    logger.info(f"[SHINY] {pokemon_name} appeared for {user_id}. ENGAGING.")
+                    await send_notification(user_id, f"★ **SHINY DETECTED: {pokemon_name}**\nAuto-Catching...")
+                else:
+                    logger.info(f"[SPAWN] {pokemon_name} appeared for {user_id}")
+                    for p in config['list']:
+                        if p.lower() in pokemon_name.lower():
+                            target_found = True
+                            break
+                
+                if target_found:
                     update_stat(user_id, 'total_matched')
-                    config['mode'] = 'ENGAGED'; config['engage_time'] = time.time()
+                    logger.info(f"[MATCH] Engaging {pokemon_name} for {user_id}")
+                    config['mode'] = 'ENGAGED'
+                    config['engage_time'] = time.time() # Prevents freeze bug
                     await asyncio.sleep(uniform(1.0, 2.0))
                     await robust_click(client, HEXA_ID, msg_id, "Engage")
+                else:
+                    logger.info(f"[SKIP] {pokemon_name} ignored.")
             return
 
     @client.on(events.NewMessage(chats=HEXA_ID))
@@ -404,6 +484,27 @@ async def api_user_queue_control(request):
                 user_configs[member_id]['hunting'] = False; user_configs[member_id]['mode'] = 'STOPPED'
     return web.json_response({"success": True})
 
+async def api_available_alts(request):
+    uid = int(request.query.get('uid', 0))
+    cursor = db.cursor()
+    cursor.execute("SELECT user_id FROM users WHERE user_id != ?", (uid,))
+    all_users = [r[0] for r in cursor.fetchall()]
+    
+    cursor.execute("SELECT alt_id FROM alts WHERE main_id = ?", (uid,))
+    linked_alts = [r[0] for r in cursor.fetchall()]
+    
+    available = []
+    for u in all_users:
+        if u not in linked_alts:
+            name = f"User {u}"
+            if u in user_clients:
+                try:
+                    me = await user_clients[u].get_me()
+                    if me and me.first_name: name = me.first_name
+                except: pass
+            available.append({"id": u, "name": name})
+    return web.json_response({"success": True, "available": available})
+
 async def api_user_invite(request):
     data = await request.json()
     main_uid, alt_uid = int(data.get('main_uid')), int(data.get('alt_uid'))
@@ -447,12 +548,14 @@ async def start_web_server():
     app.router.add_post('/api/verify_password', api_verify_password)
     app.router.add_get('/api/user/data', api_user_data)
     app.router.add_post('/api/user/queue_control', api_user_queue_control)
+    app.router.add_get('/api/user/available_alts', api_available_alts)
     app.router.add_post('/api/user/invite_alt', api_user_invite)
     app.router.add_get('/api/admin/stats', api_admin_stats)
     app.router.add_get('/api/admin/logs', api_admin_logs)
     runner = web.AppRunner(app); await runner.setup()
     port = int(os.environ.get('PORT', 8080))
     await web.TCPSite(runner, '0.0.0.0', port).start()
+    logger.info(f"[SYSTEM] Internal Web API listening on port {port}")
 
 # ================= TELEGRAM COMMANDS =================
 
