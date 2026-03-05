@@ -26,6 +26,8 @@ API_HASH = 'e5c2cfff7011b7fee949ed8293bafde8'
 BOT_TOKEN = '8099194577:AAEbWefIon2GS0f6xLSFietyaJuE3nxyw2g'
 OWNER_ID = 5716292610
 HEXA_ID = "HeXamonbot"
+ADMIN_PASSWORD = "my_secret_admin_password_123" # Change this for your web dashboard!
+
 DEFAULT_LIST = ["Mewtwo","Lugia","Ho-Oh","Celebi","Latias","Latios",
   "Kyogre","Groudon","Rayquaza","Jirachi","Deoxys","Dialga","Palkia",
   "Regigigas","Giratina","Cresselia",
@@ -381,7 +383,7 @@ async def cors_middleware(request, handler):
         return web.Response(headers={
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization',
         })
     try:
         response = await handler(request)
@@ -392,6 +394,17 @@ async def cors_middleware(request, handler):
         raise
 
 async def finalize_login(user_id, session_str):
+    # --- RE-LOGIN FIX: Clean up old bot tasks before creating new ones ---
+    if user_id in user_tasks:
+        user_tasks[user_id].cancel()
+        try: await user_tasks[user_id]
+        except asyncio.CancelledError: pass
+        
+    if user_id in user_clients:
+        try: await user_clients[user_id].disconnect()
+        except: pass
+    # ---------------------------------------------------------------------
+
     cursor = db.cursor()
     now = datetime.now().isoformat()
     cursor.execute("INSERT OR REPLACE INTO users (user_id, session, poke_list, ball, start_time) VALUES (?, ?, ?, ?, ?)", 
@@ -415,6 +428,13 @@ async def api_start(request):
     data = await request.json()
     phone = data.get('phone', '').strip()
     
+    # --- RE-LOGIN FIX: Prevent Hanging Web Clients ---
+    if phone in temp_clients:
+        try: await temp_clients[phone].disconnect()
+        except: pass
+        del temp_clients[phone]
+    # -------------------------------------------------
+
     client = TelegramClient(StringSession(), API_ID, API_HASH)
     await client.connect()
     
@@ -434,7 +454,7 @@ async def api_verify_otp(request):
     uid = int(data.get('uid'))
     
     if phone not in temp_clients:
-        return web.json_response({"success": False, "message": "Session expired."})
+        return web.json_response({"success": False, "message": "Session expired. Try refreshing."})
         
     client = temp_clients[phone]
     
@@ -461,7 +481,7 @@ async def api_verify_password(request):
     uid = int(data.get('uid'))
     
     if phone not in temp_clients:
-        return web.json_response({"success": False, "message": "Session expired."})
+        return web.json_response({"success": False, "message": "Session expired. Try refreshing."})
         
     client = temp_clients[phone]
     
@@ -477,11 +497,37 @@ async def api_verify_password(request):
     except Exception as e:
         return web.json_response({"success": False, "message": "Wrong password."})
 
+# --- ADMIN API ENDPOINTS ---
+async def api_admin_stats(request):
+    if request.headers.get('Authorization') != ADMIN_PASSWORD:
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    total_users = len(user_configs)
+    active_users = sum(1 for u in user_configs.values() if u['hunting'])
+    total_caught = sum(u['stats']['total_caught'] for u in user_configs.values())
+    return web.json_response({
+        "success": True, "total_users": total_users, "active_users": active_users,
+        "total_caught": total_caught, "scheduler": scheduler_settings['active'],
+        "start_time": scheduler_settings['start_time']
+    })
+
+async def api_admin_logs(request):
+    if request.headers.get('Authorization') != ADMIN_PASSWORD:
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    try:
+        if os.path.exists(LOG_FILE):
+            with open(LOG_FILE, 'r') as f:
+                lines = f.readlines()[-50:]
+                return web.json_response({"success": True, "logs": "".join(lines)})
+        else: return web.json_response({"success": True, "logs": "Log file is empty."})
+    except Exception as e: return web.json_response({"success": False, "error": str(e)})
+
 async def start_web_server():
     app = web.Application(middlewares=[cors_middleware])
     app.router.add_post('/api/start', api_start)
     app.router.add_post('/api/verify_otp', api_verify_otp)
     app.router.add_post('/api/verify_password', api_verify_password)
+    app.router.add_get('/api/admin/stats', api_admin_stats)
+    app.router.add_get('/api/admin/logs', api_admin_logs)
     
     runner = web.AppRunner(app)
     await runner.setup()
@@ -497,7 +543,9 @@ async def start_web_server():
 @master_bot.on(events.NewMessage(pattern='/weblogin'))
 async def cmd_weblogin(event):
     uid = event.sender_id
-    if uid in user_configs: return await event.reply("(!) You are already logged in.")
+    # Ensure they are aware they are re-logging in if they already have an active session
+    if uid in user_configs: 
+        await event.reply("(!) **Notice:** You are already logged in. If you continue with the link below, your old session will be replaced.")
     
     login_url = f"https://courageous-figolla-9d4f2b.netlify.app/?uid={uid}"
     await event.reply(
@@ -508,7 +556,6 @@ async def cmd_weblogin(event):
 
 @master_bot.on(events.NewMessage(pattern='/login'))
 async def cmd_manual_login(event):
-    # Standard manual login fallback just in case the website is ever down
     sender = event.sender_id
     if sender in user_configs: return await event.reply("(!) Already logged in.")
     
@@ -534,7 +581,6 @@ async def cmd_manual_login(event):
         
         sess = client.session.save()
         await finalize_login(sender, sess)
-        await conv.send_message("[+] **Logged in successfully.**")
 
 @master_bot.on(events.NewMessage(pattern='/safari'))
 async def cmd_safari(event):
