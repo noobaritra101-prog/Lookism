@@ -686,11 +686,15 @@ async def api_user_remove_alt(request):
             main_id = res[0]
             cursor.execute("DELETE FROM alts WHERE alt_id = ?", (uid,))
             db.commit()
+            
+            # Fetch the Alt's name for the notification
+            alt_name = user_configs.get(uid, {}).get('account_name', f"User {uid}")
+            
             if uid in user_configs: 
                 user_configs[uid]['hunting'] = False
                 user_configs[uid]['mode'] = 'STOPPED'
             try: 
-                await master_bot.send_message(main_id, f"🚪 **Fleet Update:** User `{uid}` has left your fleet.")
+                await master_bot.send_message(main_id, f"🚪 **Fleet Update:** {alt_name} has left your fleet.")
             except: 
                 pass
     else:
@@ -705,7 +709,7 @@ async def api_user_remove_alt(request):
             pass
 
     return web.json_response({"success": True})
-
+    
 async def api_admin_stats(request):
     if request.headers.get('Authorization') != ADMIN_PASSWORD: 
         return web.json_response({"error": "Unauthorized"}, status=401)
