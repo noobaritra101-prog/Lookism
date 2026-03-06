@@ -764,10 +764,16 @@ async def cmd_weblogin(event):
         # If they are in a group, send it to their DMs for security
         try:
             await master_bot.send_message(uid, "⎔ **Safari Fleet Manager**\nClick below to securely login or open your dashboard.", buttons=buttons)
-            await event.reply("📩 **I have sent your secure login link to your DMs!**\n*(This prevents others in the group from accessing your dashboard).*")
+            
+            # Get the bot's username dynamically to create a direct DM link
+            me = await master_bot.get_me()
+            dm_button = [[Button.url("📬 Go to DMs", f"https://t.me/{me.username}")]]
+            
+            await event.reply("📩 **Secure Link Sent!**\nI have sent your personal dashboard link to your DMs to keep it safe from others.", buttons=dm_button)
         except Exception:
             # This happens if the user has never started the bot in DMs before
             await event.reply("❌ **I couldn't DM you!**\nPlease start a private chat with me first by clicking my profile, or send the command in my DMs.")
+
 
 
 @master_bot.on(events.NewMessage(pattern=r'(?i)^/help'))
