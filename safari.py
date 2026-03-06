@@ -756,7 +756,19 @@ async def start_web_server():
 async def cmd_weblogin(event):
     uid = event.sender_id
     buttons = [[Button.url("🌐 Open Dashboard", f"{WEBSITE_URL}?uid={uid}")]]
-    await event.reply("⎔ **Safari Fleet Manager**\nClick below to securely login or open your dashboard.", buttons=buttons)
+    
+    if event.is_private:
+        # If they are already in DMs, just send it normally
+        await event.reply("⎔ **Safari Fleet Manager**\nClick below to securely login or open your dashboard.", buttons=buttons)
+    else:
+        # If they are in a group, send it to their DMs for security
+        try:
+            await master_bot.send_message(uid, "⎔ **Safari Fleet Manager**\nClick below to securely login or open your dashboard.", buttons=buttons)
+            await event.reply("📩 **I have sent your secure login link to your DMs!**\n*(This prevents others in the group from accessing your dashboard).*")
+        except Exception:
+            # This happens if the user has never started the bot in DMs before
+            await event.reply("❌ **I couldn't DM you!**\nPlease start a private chat with me first by clicking my profile, or send the command in my DMs.")
+
 
 @master_bot.on(events.NewMessage(pattern=r'(?i)^/help'))
 async def cmd_help(event):
