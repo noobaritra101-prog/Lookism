@@ -22,7 +22,7 @@ API_ID = 26759620
 API_HASH = 'e5c2cfff7011b7fee949ed8293bafde8'
 BOT_TOKEN = '8099194577:AAEbWefIon2GS0f6xLSFietyaJuE3nxyw2g'
 OWNER_ID = 5716292610
-ADMIN_PASSWORD = "my_secret_admin_password_123" 
+ADMIN_PASSWORD = "Ari" 
 HEXA_ID = "HeXamonbot"
 WEBSITE_URL = "https://courageous-figolla-9d4f2b.netlify.app" 
 
