@@ -111,7 +111,7 @@ def set_setting(key, value):
 # --- MASTER BOT INSTANCE ---
 master_bot = TelegramClient('master_bot', API_ID, API_HASH).start(bot_token=BOT_TOKEN)
 
-# --- MULTI-THREADED FLEET QUEUE MANAGER ---
+# --- 5-ACCOUNT MULTI-THREADED FLEET QUEUE MANAGER ---
 def get_fleet_members(main_id):
     cursor = db.cursor()
     cursor.execute("SELECT alt_id FROM alts WHERE main_id = ? AND status = 'approved'", (main_id,))
@@ -129,15 +129,15 @@ async def advance_queue(main_id):
     
     fleet = get_fleet_members(main_id)
     
-    # 1. Count how many accounts are currently actively hunting
+    # Count how many accounts are currently actively hunting
     active_hunters = [uid for uid in fleet if uid in user_configs and user_configs[uid].get('hunting', False) and not user_configs[uid].get('limit_reached', False)]
     
-    # 2. We want exactly 3 accounts running simultaneously
-    slots_to_fill = 3 - len(active_hunters)
+    # We want exactly 5 accounts running simultaneously
+    slots_to_fill = 5 - len(active_hunters)
     if slots_to_fill <= 0:
-        return # 3 or more are already running, do nothing
+        return 
         
-    # 3. Find available "Ready" accounts to fill the empty slots
+    # Find available "Ready" accounts to fill the empty slots
     started_names = []
     for uid in fleet:
         if slots_to_fill <= 0: break
@@ -154,13 +154,12 @@ async def advance_queue(main_id):
             started_names.append(name)
             slots_to_fill -= 1
 
-    # 4. Notify Main account about newly started alts
     if started_names:
         names_str = ", ".join([f"**{n}**" for n in started_names])
         try: await master_bot.send_message(main_id, f"🔄 **Queue Auto-Advance:**\nStarted hunting on: {names_str}.")
         except: pass
         
-    # 5. Check if the entire fleet is completely finished
+    # Check if the entire fleet is completely finished
     all_done = all(user_configs.get(uid, {}).get('limit_reached', False) for uid in fleet if uid in user_configs)
     if all_done and fleet_status.get(main_id, False):
         logger.info(f"[FLEET {main_id}] All accounts hit daily limit. Stopping queue.")
@@ -178,21 +177,21 @@ async def send_notification(user_id, message, file_path=None):
         try: await master_bot.send_message(group_id, message, file=file_path)
         except: pass
 
-# --- ROBUST CLICKER ---
+# --- FASTER & STRONGER ROBUST CLICKER ---
 async def robust_click(client, chat_id, msg_id, text_to_click):
-    for attempt in range(4):
+    for attempt in range(6): # Increased retry attempts to 6
         try:
             msg = await client.get_messages(chat_id, ids=msg_id)
             if not msg or not msg.reply_markup:
-                await asyncio.sleep(0.3); continue
+                await asyncio.sleep(0.5); continue # Wait slightly longer for buttons to load
             btns = [b for row in msg.reply_markup.rows for b in row.buttons]
             idx = next((i for i, b in enumerate(btns) if text_to_click.lower() in b.text.lower()), -1)
-            if idx == -1: await asyncio.sleep(0.3); continue
+            if idx == -1: await asyncio.sleep(0.5); continue
             await msg.click(idx)
-            await asyncio.sleep(uniform(0.3, 0.6)) 
+            await asyncio.sleep(uniform(0.2, 0.5)) 
             return True
         except FloodWaitError as e: await asyncio.sleep(e.seconds + 1.0)
-        except: await asyncio.sleep(0.3)
+        except: await asyncio.sleep(0.5)
     return False
 
 async def auto_enter_loop(client, uid):
@@ -201,13 +200,13 @@ async def auto_enter_loop(client, uid):
         if not config or not config.get('hunting') or config.get('mode') != 'SAFARI_INIT': return
         try: await client.send_message(HEXA_ID, "/enter")
         except: pass
-        await asyncio.sleep(5)
+        await asyncio.sleep(4) 
 
-# --- REBUILT SMART HUNT LOOP ---
+# --- HIGH-SPEED HUNT LOOP ---
 async def send_hunt_loop(client, chat_id, user_id):
     try: target_id = chat_id if not isinstance(chat_id, str) else (await client.get_entity(chat_id)).id
     except: return
-    await asyncio.sleep(1)
+    await asyncio.sleep(0.5)
     
     while True:
         if user_id not in user_configs: return
@@ -217,7 +216,7 @@ async def send_hunt_loop(client, chat_id, user_id):
         # SMART 1-MINUTE RECOVERY
         if config.get('mode') == 'ENGAGED':
             if time.time() - config.get('engage_time', 0) > 60:
-                logger.info(f"[RECOVERY] {user_id} stuck in ENGAGED for 60s. Reading recent chat...")
+                logger.info(f"[RECOVERY] {user_id} stuck in ENGAGED for 60s. Reading chat...")
                 try:
                     msgs = await client.get_messages(chat_id, limit=2)
                     action_taken = False
@@ -244,7 +243,7 @@ async def send_hunt_loop(client, chat_id, user_id):
         try:
             msgs = await client.get_messages(chat_id, limit=1)
             if msgs and msgs[0].sender_id == target_id and "wait" in msgs[0].raw_text.lower():
-                await asyncio.sleep(uniform(2.0, 3.0)); continue
+                await asyncio.sleep(uniform(1.5, 2.5)); continue 
             
             await client.send_message(chat_id, "/hunt")
             
@@ -254,7 +253,7 @@ async def send_hunt_loop(client, chat_id, user_id):
                 if user_configs.get(user_id, {}).get('mode') == 'ENGAGED': break 
                 
             if config.get('mode') != 'ENGAGED':
-                await asyncio.sleep(uniform(2.0, 3.0)) 
+                await asyncio.sleep(uniform(1.5, 2.0)) 
         except FloodWaitError as e: await asyncio.sleep(e.seconds + 2.0)
         except: await asyncio.sleep(2.0)
 
@@ -291,7 +290,7 @@ async def run_userbot(user_id, session_str):
             mark_limit_reached(user_id)
             logger.info(f"[STOP] Daily limit for {user_id}")
             await send_notification(user_id, f"[!] **Limit Reached for `{my_name}`.**")
-            await advance_queue(main_id) # Triggers next batch
+            await advance_queue(main_id) 
             return
 
         if "safari game has finished" in text_lower:
@@ -326,12 +325,12 @@ async def run_userbot(user_id, session_str):
                 else: await send_notification(user_id, success_msg)
             except: await send_notification(user_id, success_msg)
             
-            config['mode'] = 'SEARCHING' # Frees the lock
+            config['mode'] = 'SEARCHING' 
             return 
 
         if "wild" in text_lower and "fled" in text_lower:
             update_stat(user_id, 'total_fled')
-            config['mode'] = 'SEARCHING' # Frees the lock
+            config['mode'] = 'SEARCHING' 
             return
 
         # --- BATTLE DETECTION ---
@@ -347,13 +346,22 @@ async def run_userbot(user_id, session_str):
 
         if is_battle_screen:
             if "failed" in text_lower or "broke free" in text_lower or "almost" in text_lower:
-                await asyncio.sleep(uniform(1.5, 2.5)) 
+                await asyncio.sleep(uniform(1.2, 2.0)) 
             else:
-                await asyncio.sleep(uniform(2.5, 4.0)) 
+                await asyncio.sleep(uniform(2.2, 3.5)) 
             
             config['mode'] = 'ENGAGED'
             config['engage_time'] = time.time() 
-            await robust_click(client, HEXA_ID, msg_id, "Throw ball")
+            
+            # ATTEMPT 1: Throw ball
+            click_success = await robust_click(client, HEXA_ID, msg_id, "Throw ball")
+            
+            # ATTEMPT 2 (Failsafe): If exact "Throw ball" fails, try just "ball"
+            if not click_success:
+                await robust_click(client, HEXA_ID, msg_id, "ball")
+                
+            # Note: We do NOT reset to SEARCHING here anymore. 
+            # If both clicks fail, the bot stays in ENGAGED mode and the 1-minute smart recovery handles it.
             return
 
         if "appeared!" in text:
@@ -361,7 +369,7 @@ async def run_userbot(user_id, session_str):
                  match = re.search(r"limit:\s*(\d+)/(\d+)", text_lower)
                  if match and int(match.group(1)) >= int(match.group(2)):
                     config['hunting'] = False; mark_limit_reached(user_id)
-                    await advance_queue(main_id) # Triggers next batch
+                    await advance_queue(main_id)
                     return 
 
             match = re.search(r"wild\s+(.+?)\s+\(Lv", text, re.IGNORECASE)
@@ -384,11 +392,9 @@ async def run_userbot(user_id, session_str):
                     update_stat(user_id, 'total_matched')
                     config['mode'] = 'ENGAGED'
                     config['engage_time'] = time.time() 
-                    await asyncio.sleep(uniform(0.5, 1.0)) 
-                    click_success = await robust_click(client, HEXA_ID, msg_id, "Engage")
-                    
-                    if not click_success:
-                        config['mode'] = 'SEARCHING'
+                    await asyncio.sleep(uniform(0.4, 0.8)) 
+                    await robust_click(client, HEXA_ID, msg_id, "Engage")
+                    # NO RESET TO SEARCHING. 1-min recovery will handle any freezes.
             return
 
     @client.on(events.NewMessage(chats=HEXA_ID))
