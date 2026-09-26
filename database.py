@@ -226,6 +226,24 @@ async def delete_character(char_id: str):
         await db.commit()
 
 
+async def find_character_by_name(name: str):
+    """Look up a character by name for /data. Tries an exact (case-insensitive)
+    match first, then falls back to a partial match if nothing exact is found."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM characters WHERE LOWER(name) = LOWER(?) LIMIT 1", (name,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row:
+            return row
+
+        async with db.execute(
+            "SELECT * FROM characters WHERE LOWER(name) LIKE LOWER(?) LIMIT 1", (f"%{name}%",)
+        ) as cur:
+            return await cur.fetchone()
+
+
 async def list_characters():
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
