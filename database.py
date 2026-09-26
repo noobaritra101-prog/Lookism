@@ -1,7 +1,7 @@
 import aiosqlite
 from datetime import datetime
 
-from config import DB_PATH
+from config import DB_PATH, CHAR_ID_PREFIX
 
 
 STARTING_WON = 500
@@ -29,6 +29,20 @@ async def init_db():
             )
             """
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS characters (
+                char_id TEXT PRIMARY KEY,
+                name TEXT,
+                file_id TEXT,
+                uploaded_by INTEGER,
+                uploaded_by_name TEXT,
+                rarity TEXT,
+                channel_message_id INTEGER,
+                created_at TEXT
+            )
+            """
+        )
         # migrations for DBs created before these columns existed
         async with db.execute("PRAGMA table_info(users)") as cur:
             columns = [row[1] async for row in cur]
@@ -36,6 +50,14 @@ async def init_db():
             await db.execute(f"ALTER TABLE users ADD COLUMN won INTEGER DEFAULT {STARTING_WON}")
         if "last_daily" not in columns:
             await db.execute("ALTER TABLE users ADD COLUMN last_daily TEXT")
+
+        async with db.execute("PRAGMA table_info(characters)") as cur:
+            char_columns = [row[1] async for row in cur]
+        if "uploaded_by_name" not in char_columns:
+            await db.execute("ALTER TABLE characters ADD COLUMN uploaded_by_name TEXT")
+        if "rarity" not in char_columns:
+            await db.execute("ALTER TABLE characters ADD COLUMN rarity TEXT")
+
         await db.commit()
 
 
@@ -115,3 +137,97 @@ async def set_image(key: str, file_id: str):
             (key, file_id),
         )
         await db.commit()
+
+
+# ---------- character database ----------
+
+async def generate_char_id() -> str:
+    """Next sequential ID, e.g. LKM01, LKM02, ... based on the highest existing number."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT char_id FROM characters") as cur:
+            rows = await cur.fetchall()
+
+    max_num = 0
+    for (char_id,) in rows:
+        suffix = char_id[len(CHAR_ID_PREFIX):]
+        if suffix.isdigit():
+            max_num = max(max_num, int(suffix))
+
+    return f"{CHAR_ID_PREFIX}{max_num + 1:02d}"
+
+
+async def add_character(
+    char_id: str,
+    name: str,
+    file_id: str,
+    uploaded_by: int,
+    uploaded_by_name: str,
+    rarity: str,
+    channel_message_id: int,
+):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO characters
+                (char_id, name, file_id, uploaded_by, uploaded_by_name, rarity, channel_message_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                char_id,
+                name,
+                file_id,
+                uploaded_by,
+                uploaded_by_name,
+                rarity,
+                channel_message_id,
+                datetime.utcnow().isoformat(),
+            ),
+        )
+        await db.commit()
+
+
+async def get_character(char_id: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM characters WHERE char_id = ?", (char_id,)) as cur:
+            return await cur.fetchone()
+
+
+async def update_character_name(char_id: str, new_name: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE characters SET name = ? WHERE char_id = ?",
+            (new_name, char_id),
+        )
+        await db.commit()
+
+
+async def update_character_rarity(char_id: str, rarity: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE characters SET rarity = ? WHERE char_id = ?",
+            (rarity, char_id),
+        )
+        await db.commit()
+
+
+async def update_character_image(char_id: str, new_file_id: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE characters SET file_id = ? WHERE char_id = ?",
+            (new_file_id, char_id),
+        )
+        await db.commit()
+
+
+async def delete_character(char_id: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM characters WHERE char_id = ?", (char_id,))
+        await db.commit()
+
+
+async def list_characters():
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM characters ORDER BY char_id") as cur:
+            return await cur.fetchall()
