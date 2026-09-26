@@ -367,9 +367,11 @@ async def cmd_up(message: Message, bot: Bot):
 
     try:
         sent = await bot.send_photo(chat_id=CHAR_CHANNEL, photo=photo.file_id, caption=caption)
-    except Exception:
+    except Exception as e:
         await message.reply(
-            f"❌ Couldn't post to {CHAR_CHANNEL}. Make sure the bot is an admin there."
+            f"❌ Couldn't post to the character database group.\n"
+            f"Error: <code>{e}</code>\n\n"
+            "Make sure the bot is a member/admin there and CHAR_CHANNEL in config.py is correct."
         )
         return
 
