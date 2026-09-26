@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from typing import Optional
 
 from aiogram import Router, F, Bot
 from aiogram.filters import CommandStart, Command, StateFilter
@@ -47,15 +48,17 @@ def character_caption(name: str, char_id: str, rarity_display: str, uploader_dis
     )
 
 
-def edit_menu_keyboard(char_id: str) -> InlineKeyboardMarkup:
+def edit_menu_keyboard(char_id: str, locked_user_id: int) -> InlineKeyboardMarkup:
+    # locked_user_id is embedded in every callback so only the admin who ran
+    # /edit can use these buttons — anyone else tapping them gets rejected.
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="✏️ Edit Name", callback_data=f"editname:{char_id}"),
-                InlineKeyboardButton(text="🖼 Edit Image", callback_data=f"editimg:{char_id}"),
+                InlineKeyboardButton(text="✏️ Edit Name", callback_data=f"editname:{char_id}:{locked_user_id}"),
+                InlineKeyboardButton(text="🖼 Edit Image", callback_data=f"editimg:{char_id}:{locked_user_id}"),
             ],
-            [InlineKeyboardButton(text="🏷 Edit Rarity", callback_data=f"editrarity:{char_id}")],
-            [InlineKeyboardButton(text="❌ Cancel", callback_data=f"editcancel:{char_id}")],
+            [InlineKeyboardButton(text="🏷 Edit Rarity", callback_data=f"editrarity:{char_id}:{locked_user_id}")],
+            [InlineKeyboardButton(text="❌ Cancel", callback_data=f"editcancel:{char_id}:{locked_user_id}")],
         ]
     )
 
@@ -428,17 +431,29 @@ async def cmd_edit(message: Message):
     await message.answer_photo(
         photo=character["file_id"],
         caption=text,
-        reply_markup=edit_menu_keyboard(char_id),
+        reply_markup=edit_menu_keyboard(char_id, message.from_user.id),
     )
+
+
+def _check_edit_lock(callback: CallbackQuery) -> Optional[str]:
+    """Parses 'prefix:char_id:locked_user_id' and returns char_id if this user is
+    the one who ran /edit. Returns None (after answering the callback) if not."""
+    _, char_id, locked_user_id = callback.data.split(":", 2)
+    if callback.from_user.id != int(locked_user_id):
+        return None
+    return char_id
 
 
 @router.callback_query(F.data.startswith("editname:"))
 async def edit_name_start(callback: CallbackQuery, state: FSMContext):
+    char_id = _check_edit_lock(callback)
+    if char_id is None:
+        await callback.answer("🔒 Only the person who ran /edit can use this.", show_alert=True)
+        return
     if not is_admin(callback.from_user.id):
         await callback.answer()
         return
 
-    char_id = callback.data.split(":", 1)[1]
     await state.update_data(char_id=char_id)
     await state.set_state(EditStates.waiting_name)
     await callback.message.reply(f"Send the new <b>name</b> for <b>{char_id}</b>.")
@@ -447,11 +462,14 @@ async def edit_name_start(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("editimg:"))
 async def edit_image_start(callback: CallbackQuery, state: FSMContext):
+    char_id = _check_edit_lock(callback)
+    if char_id is None:
+        await callback.answer("🔒 Only the person who ran /edit can use this.", show_alert=True)
+        return
     if not is_admin(callback.from_user.id):
         await callback.answer()
         return
 
-    char_id = callback.data.split(":", 1)[1]
     await state.update_data(char_id=char_id)
     await state.set_state(EditStates.waiting_image)
     await callback.message.reply(f"Send the new <b>image</b> for <b>{char_id}</b>.")
@@ -460,11 +478,14 @@ async def edit_image_start(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("editrarity:"))
 async def edit_rarity_start(callback: CallbackQuery, state: FSMContext):
+    char_id = _check_edit_lock(callback)
+    if char_id is None:
+        await callback.answer("🔒 Only the person who ran /edit can use this.", show_alert=True)
+        return
     if not is_admin(callback.from_user.id):
         await callback.answer()
         return
 
-    char_id = callback.data.split(":", 1)[1]
     await state.update_data(char_id=char_id)
     await state.set_state(EditStates.waiting_rarity)
     rarity_list = "\n".join(f"• <b>{k}</b> — {v}" for k, v in RARITIES.items())
@@ -476,7 +497,16 @@ async def edit_rarity_start(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("editcancel:"))
 async def edit_cancel(callback: CallbackQuery, state: FSMContext):
+    char_id = _check_edit_lock(callback)
+    if char_id is None:
+        await callback.answer("🔒 Only the person who ran /edit can use this.", show_alert=True)
+        return
+
     await state.clear()
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass  # message may already be gone
     await callback.answer("Cancelled.")
 
 
