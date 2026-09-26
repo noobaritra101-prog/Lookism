@@ -1,13 +1,16 @@
 from datetime import datetime, timedelta
 
 from aiogram import Router, F, Bot
-from aiogram.filters import CommandStart, Command
+from aiogram.filters import CommandStart, Command, StateFilter
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     Message,
     CallbackQuery,
     InputMediaPhoto,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
+    FSInputFile,
 )
 
 import database as db
@@ -19,10 +22,42 @@ from config import (
     DAILY_REWARD,
     DAILY_BIO_BONUS,
     DAILY_COOLDOWN_HOURS,
+    CHAR_CHANNEL,
+    RARITIES,
+    DB_PATH,
+    DB_BACKUP_GROUP_ID,
     is_admin,
 )
 
 router = Router()
+
+
+class EditStates(StatesGroup):
+    waiting_name = State()
+    waiting_image = State()
+    waiting_rarity = State()
+
+
+def character_caption(name: str, char_id: str, rarity_display: str, uploader_display: str) -> str:
+    return (
+        f"<b>Name :</b> {name}\n"
+        f"<b>ID :</b> {char_id}\n"
+        f"<b>Rarity :</b> {rarity_display}\n"
+        f"<b>Uploaded by :</b> {uploader_display}"
+    )
+
+
+def edit_menu_keyboard(char_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✏️ Edit Name", callback_data=f"editname:{char_id}"),
+                InlineKeyboardButton(text="🖼 Edit Image", callback_data=f"editimg:{char_id}"),
+            ],
+            [InlineKeyboardButton(text="🏷 Edit Rarity", callback_data=f"editrarity:{char_id}")],
+            [InlineKeyboardButton(text="❌ Cancel", callback_data=f"editcancel:{char_id}")],
+        ]
+    )
 
 
 def welcome_text(mention: str) -> str:
@@ -282,3 +317,346 @@ async def cmd_daily(message: Message, bot: Bot):
         text += f"\n\n<i>Note: add @{BOT_USERNAME} to your bio to get {DAILY_BIO_BONUS} \u20a9 more next time.</i>"
 
     await message.reply(text)
+
+
+# ---------- /up (owner/moderator only) — upload a character to the database ----------
+
+@router.message(Command("up"))
+async def cmd_up(message: Message, bot: Bot):
+    if not is_admin(message.from_user.id):
+        return
+
+    parts = (message.text or message.caption or "").split(maxsplit=1)
+    if len(parts) < 2 or "|" not in parts[1]:
+        rarity_list = "\n".join(f"• <b>{k}</b> — {v}" for k, v in RARITIES.items())
+        await message.reply(
+            "Usage: send/reply to a photo with:\n"
+            "<code>/up character name | rarity</code>\n\n"
+            f"Rarity codes:\n{rarity_list}"
+        )
+        return
+
+    name_part, rarity_part = parts[1].split("|", 1)
+    name = name_part.strip()
+    rarity_code = rarity_part.strip().upper()
+
+    if not name or rarity_code not in RARITIES:
+        rarity_list = "\n".join(f"• <b>{k}</b> — {v}" for k, v in RARITIES.items())
+        await message.reply(
+            "Invalid format. Usage:\n"
+            "<code>/up character name | rarity</code>\n\n"
+            f"Rarity codes:\n{rarity_list}"
+        )
+        return
+
+    rarity_display = RARITIES[rarity_code]
+
+    photo = None
+    if message.photo:
+        photo = message.photo[-1]
+    elif message.reply_to_message and message.reply_to_message.photo:
+        photo = message.reply_to_message.photo[-1]
+
+    if not photo:
+        await message.reply("Please attach a photo, or reply to a photo, with this command.")
+        return
+
+    char_id = await db.generate_char_id()
+    uploader_display = f'<a href="tg://user?id={message.from_user.id}">{message.from_user.full_name}</a>'
+    caption = character_caption(name, char_id, rarity_display, uploader_display)
+
+    try:
+        sent = await bot.send_photo(chat_id=CHAR_CHANNEL, photo=photo.file_id, caption=caption)
+    except Exception:
+        await message.reply(
+            f"❌ Couldn't post to {CHAR_CHANNEL}. Make sure the bot is an admin there."
+        )
+        return
+
+    await db.add_character(
+        char_id=char_id,
+        name=name,
+        file_id=photo.file_id,
+        uploaded_by=message.from_user.id,
+        uploaded_by_name=uploader_display,
+        rarity=rarity_code,
+        channel_message_id=sent.message_id,
+    )
+
+    await message.reply(
+        f"✅ <b>{name}</b> uploaded with ID <b>{char_id}</b> — Rarity: <b>{rarity_display}</b>."
+    )
+
+
+# ---------- /edit (owner/moderator only) — smart edit: name and/or image ----------
+
+@router.message(Command("edit"))
+async def cmd_edit(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.reply("Usage: <code>/edit &lt;ID&gt;</code>")
+        return
+
+    char_id = parts[1].strip().upper()
+    character = await db.get_character(char_id)
+    if not character:
+        await message.reply(f"No character found with ID <b>{char_id}</b>.")
+        return
+
+    rarity_display = RARITIES.get(character["rarity"], character["rarity"] or "—")
+    text = (
+        f"<b>{character['name']}</b>\n"
+        f"ID : <b>{char_id}</b>\n"
+        f"Rarity : <b>{rarity_display}</b>\n\n"
+        "What would you like to edit?"
+    )
+    await message.answer_photo(
+        photo=character["file_id"],
+        caption=text,
+        reply_markup=edit_menu_keyboard(char_id),
+    )
+
+
+@router.callback_query(F.data.startswith("editname:"))
+async def edit_name_start(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    char_id = callback.data.split(":", 1)[1]
+    await state.update_data(char_id=char_id)
+    await state.set_state(EditStates.waiting_name)
+    await callback.message.reply(f"Send the new <b>name</b> for <b>{char_id}</b>.")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("editimg:"))
+async def edit_image_start(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    char_id = callback.data.split(":", 1)[1]
+    await state.update_data(char_id=char_id)
+    await state.set_state(EditStates.waiting_image)
+    await callback.message.reply(f"Send the new <b>image</b> for <b>{char_id}</b>.")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("editrarity:"))
+async def edit_rarity_start(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.id):
+        await callback.answer()
+        return
+
+    char_id = callback.data.split(":", 1)[1]
+    await state.update_data(char_id=char_id)
+    await state.set_state(EditStates.waiting_rarity)
+    rarity_list = "\n".join(f"• <b>{k}</b> — {v}" for k, v in RARITIES.items())
+    await callback.message.reply(
+        f"Send the new <b>rarity code</b> for <b>{char_id}</b>:\n\n{rarity_list}"
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("editcancel:"))
+async def edit_cancel(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.answer("Cancelled.")
+
+
+@router.message(StateFilter(EditStates.waiting_name), F.text)
+async def edit_name_apply(message: Message, state: FSMContext, bot: Bot):
+    if not is_admin(message.from_user.id):
+        return
+
+    data = await state.get_data()
+    char_id = data.get("char_id")
+    character = await db.get_character(char_id)
+    if not character:
+        await message.reply("That character no longer exists.")
+        await state.clear()
+        return
+
+    new_name = message.text.strip()
+    await db.update_character_name(char_id, new_name)
+
+    rarity_display = RARITIES.get(character["rarity"], character["rarity"] or "—")
+    new_caption = character_caption(new_name, char_id, rarity_display, character["uploaded_by_name"])
+    try:
+        await bot.edit_message_caption(
+            chat_id=CHAR_CHANNEL,
+            message_id=character["channel_message_id"],
+            caption=new_caption,
+        )
+    except Exception:
+        pass  # channel post may already be gone/unchanged
+
+    await message.reply(f"✅ Name updated to <b>{new_name}</b> for <b>{char_id}</b>.")
+    await state.clear()
+
+
+@router.message(StateFilter(EditStates.waiting_image), F.photo)
+async def edit_image_apply(message: Message, state: FSMContext, bot: Bot):
+    if not is_admin(message.from_user.id):
+        return
+
+    data = await state.get_data()
+    char_id = data.get("char_id")
+    character = await db.get_character(char_id)
+    if not character:
+        await message.reply("That character no longer exists.")
+        await state.clear()
+        return
+
+    new_file_id = message.photo[-1].file_id
+    await db.update_character_image(char_id, new_file_id)
+
+    rarity_display = RARITIES.get(character["rarity"], character["rarity"] or "—")
+    caption = character_caption(character["name"], char_id, rarity_display, character["uploaded_by_name"])
+    try:
+        await bot.edit_message_media(
+            chat_id=CHAR_CHANNEL,
+            message_id=character["channel_message_id"],
+            media=InputMediaPhoto(media=new_file_id, caption=caption),
+        )
+    except Exception:
+        pass  # channel post may already be gone/unchanged
+
+    await message.reply(f"✅ Image updated for <b>{char_id}</b>.")
+    await state.clear()
+
+
+@router.message(StateFilter(EditStates.waiting_rarity), F.text)
+async def edit_rarity_apply(message: Message, state: FSMContext, bot: Bot):
+    if not is_admin(message.from_user.id):
+        return
+
+    data = await state.get_data()
+    char_id = data.get("char_id")
+    character = await db.get_character(char_id)
+    if not character:
+        await message.reply("That character no longer exists.")
+        await state.clear()
+        return
+
+    rarity_code = message.text.strip().upper()
+    if rarity_code not in RARITIES:
+        rarity_list = "\n".join(f"• <b>{k}</b> — {v}" for k, v in RARITIES.items())
+        await message.reply(f"Invalid rarity code. Choose one:\n\n{rarity_list}")
+        return
+
+    await db.update_character_rarity(char_id, rarity_code)
+
+    rarity_display = RARITIES[rarity_code]
+    caption = character_caption(character["name"], char_id, rarity_display, character["uploaded_by_name"])
+    try:
+        await bot.edit_message_caption(
+            chat_id=CHAR_CHANNEL,
+            message_id=character["channel_message_id"],
+            caption=caption,
+        )
+    except Exception:
+        pass  # channel post may already be gone/unchanged
+
+    await message.reply(f"✅ Rarity updated to <b>{rarity_display}</b> for <b>{char_id}</b>.")
+    await state.clear()
+
+
+# ---------- /rm (owner/moderator only) — remove a character everywhere ----------
+
+@router.message(Command("rm"))
+async def cmd_rm(message: Message, bot: Bot):
+    if not is_admin(message.from_user.id):
+        return
+
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.reply("Usage: <code>/rm &lt;ID&gt;</code>")
+        return
+
+    char_id = parts[1].strip().upper()
+    character = await db.get_character(char_id)
+    if not character:
+        await message.reply(f"No character found with ID <b>{char_id}</b>.")
+        return
+
+    try:
+        await bot.delete_message(chat_id=CHAR_CHANNEL, message_id=character["channel_message_id"])
+    except Exception:
+        pass  # channel post may already be gone
+
+    await db.delete_character(char_id)
+    await message.reply(f"🗑️ <b>{character['name']}</b> (<b>{char_id}</b>) has been removed.")
+
+
+# ---------- /allup (owner/moderator only) — list every uploaded character ----------
+
+@router.message(Command("allup"))
+async def cmd_allup(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+
+    characters = await db.list_characters()
+    if not characters:
+        await message.reply("No characters uploaded yet.")
+        return
+
+    header = "<b>Uploaded Characters</b>\n\n"
+    chunk = header
+    for character in characters:
+        rarity_display = RARITIES.get(character["rarity"], character["rarity"] or "—")
+        line = f"<b>{character['char_id']}</b> — {character['name']} ({rarity_display})\n"
+        if len(chunk) + len(line) > 4000:
+            await message.reply(chunk)
+            chunk = ""
+        chunk += line
+
+    if chunk:
+        await message.reply(chunk)
+
+
+# ---------- database backup (used here manually, and by main.py's scheduled loop) ----------
+
+async def perform_backup(bot: Bot) -> int:
+    """Upload the current DB file, pin it, then delete whatever backup was pinned before.
+    Returns the new backup message's ID."""
+    chat = await bot.get_chat(DB_BACKUP_GROUP_ID)
+    previous_pinned = chat.pinned_message
+    previous_message_id = previous_pinned.message_id if previous_pinned else None
+
+    caption = f"Database backup — {datetime.utcnow():%Y-%m-%d %H:%M} UTC"
+    sent = await bot.send_document(
+        chat_id=DB_BACKUP_GROUP_ID,
+        document=FSInputFile(DB_PATH),
+        caption=caption,
+    )
+    await bot.pin_chat_message(
+        chat_id=DB_BACKUP_GROUP_ID,
+        message_id=sent.message_id,
+        disable_notification=True,
+    )
+
+    if previous_message_id:
+        try:
+            await bot.delete_message(chat_id=DB_BACKUP_GROUP_ID, message_id=previous_message_id)
+        except Exception:
+            pass  # old backup may already be gone
+
+    return sent.message_id
+
+
+@router.message(Command("backup"))
+async def cmd_backup(message: Message, bot: Bot):
+    if not is_admin(message.from_user.id):
+        return
+
+    status = await message.reply("⏳ Backing up database...")
+    try:
+        await perform_backup(bot)
+        await status.edit_text("✅ <b>Database backed up</b> — old backup removed, new one pinned.")
+    except Exception as e:
+        await status.edit_text(f"❌ Backup failed: <code>{e}</code>")
