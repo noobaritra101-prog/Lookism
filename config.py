@@ -1,7 +1,7 @@
 import os
 
 # Put your bot token here or set it as an environment variable named BOT_TOKEN
-BOT_TOKEN = os.getenv("BOT_TOKEN", "PUT_YOUR_BOT_TOKEN_HERE")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8912786516:AAEkgQdftDQUHjKLKnx7pwceDFRtVQbrTQU)
 
 OWNER_ID = 5716292610
 MODERATOR_IDS = [1243698238, 7964904329]
