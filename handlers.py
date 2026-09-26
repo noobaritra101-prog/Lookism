@@ -326,13 +326,32 @@ async def cmd_up(message: Message, bot: Bot):
     if not is_admin(message.from_user.id):
         return
 
-    parts = (message.text or message.caption or "").split(maxsplit=1)
+    photo = None
+    if message.photo:
+        photo = message.photo[-1]
+    elif message.reply_to_message and message.reply_to_message.photo:
+        photo = message.reply_to_message.photo[-1]
+
+    if not photo:
+        await message.reply(
+            "Please <b>reply to the character's photo</b> with this command "
+            "(or send the photo with <code>/up character name | rarity</code> as its caption)."
+        )
+        return
+
+    raw_text = (message.text or message.caption or "")
+    # Normalize keyboard/autocorrect lookalikes for "|" so the split doesn't silently fail
+    for lookalike in ("｜", "¦", "‖", "∣", "丨"):
+        raw_text = raw_text.replace(lookalike, "|")
+
+    parts = raw_text.split(maxsplit=1)
     if len(parts) < 2 or "|" not in parts[1]:
         rarity_list = "\n".join(f"• <b>{k}</b> — {v}" for k, v in RARITIES.items())
         await message.reply(
-            "Usage: send/reply to a photo with:\n"
+            "Usage:\n"
             "<code>/up character name | rarity</code>\n\n"
-            f"Rarity codes:\n{rarity_list}"
+            f"Rarity codes:\n{rarity_list}\n\n"
+            f"I received: <code>{raw_text}</code>"
         )
         return
 
@@ -345,21 +364,12 @@ async def cmd_up(message: Message, bot: Bot):
         await message.reply(
             "Invalid format. Usage:\n"
             "<code>/up character name | rarity</code>\n\n"
-            f"Rarity codes:\n{rarity_list}"
+            f"Rarity codes:\n{rarity_list}\n\n"
+            f"I received: <code>{raw_text}</code>"
         )
         return
 
     rarity_display = RARITIES[rarity_code]
-
-    photo = None
-    if message.photo:
-        photo = message.photo[-1]
-    elif message.reply_to_message and message.reply_to_message.photo:
-        photo = message.reply_to_message.photo[-1]
-
-    if not photo:
-        await message.reply("Please attach a photo, or reply to a photo, with this command.")
-        return
 
     char_id = await db.generate_char_id()
     uploader_display = f'<a href="tg://user?id={message.from_user.id}">{message.from_user.full_name}</a>'
@@ -588,77 +598,4 @@ async def cmd_rm(message: Message, bot: Bot):
 
     try:
         await bot.delete_message(chat_id=CHAR_CHANNEL, message_id=character["channel_message_id"])
-    except Exception:
-        pass  # channel post may already be gone
-
-    await db.delete_character(char_id)
-    await message.reply(f"🗑️ <b>{character['name']}</b> (<b>{char_id}</b>) has been removed.")
-
-
-# ---------- /allup (owner/moderator only) — list every uploaded character ----------
-
-@router.message(Command("allup"))
-async def cmd_allup(message: Message):
-    if not is_admin(message.from_user.id):
-        return
-
-    characters = await db.list_characters()
-    if not characters:
-        await message.reply("No characters uploaded yet.")
-        return
-
-    header = "<b>Uploaded Characters</b>\n\n"
-    chunk = header
-    for character in characters:
-        rarity_display = RARITIES.get(character["rarity"], character["rarity"] or "—")
-        line = f"<b>{character['char_id']}</b> — {character['name']} ({rarity_display})\n"
-        if len(chunk) + len(line) > 4000:
-            await message.reply(chunk)
-            chunk = ""
-        chunk += line
-
-    if chunk:
-        await message.reply(chunk)
-
-
-# ---------- database backup (used here manually, and by main.py's scheduled loop) ----------
-
-async def perform_backup(bot: Bot) -> int:
-    """Upload the current DB file, pin it, then delete whatever backup was pinned before.
-    Returns the new backup message's ID."""
-    chat = await bot.get_chat(DB_BACKUP_GROUP_ID)
-    previous_pinned = chat.pinned_message
-    previous_message_id = previous_pinned.message_id if previous_pinned else None
-
-    caption = f"Database backup — {datetime.utcnow():%Y-%m-%d %H:%M} UTC"
-    sent = await bot.send_document(
-        chat_id=DB_BACKUP_GROUP_ID,
-        document=FSInputFile(DB_PATH),
-        caption=caption,
-    )
-    await bot.pin_chat_message(
-        chat_id=DB_BACKUP_GROUP_ID,
-        message_id=sent.message_id,
-        disable_notification=True,
-    )
-
-    if previous_message_id:
-        try:
-            await bot.delete_message(chat_id=DB_BACKUP_GROUP_ID, message_id=previous_message_id)
-        except Exception:
-            pass  # old backup may already be gone
-
-    return sent.message_id
-
-
-@router.message(Command("backup"))
-async def cmd_backup(message: Message, bot: Bot):
-    if not is_admin(message.from_user.id):
-        return
-
-    status = await message.reply("⏳ Backing up database...")
-    try:
-        await perform_backup(bot)
-        await status.edit_text("✅ <b>Database backed up</b> — old backup removed, new one pinned.")
-    except Exception as e:
-        await status.edit_text(f"❌ Backup failed: <code>{e}</code>")
+  
