@@ -58,6 +58,10 @@ async def init_db():
         if "rarity" not in char_columns:
             await db.execute("ALTER TABLE characters ADD COLUMN rarity TEXT")
 
+        # migrate old rarity shorthand codes to the new ones
+        await db.execute("UPDATE characters SET rarity = 'N' WHERE rarity = 'C'")
+        await db.execute("UPDATE characters SET rarity = 'A' WHERE rarity = 'L'")
+
         await db.commit()
 
 
