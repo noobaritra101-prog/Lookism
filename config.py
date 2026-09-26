@@ -22,8 +22,8 @@ DAILY_REWARD = 100
 DAILY_BIO_BONUS = 100
 DAILY_COOLDOWN_HOURS = 24
 
-# Character database channel — every uploaded character is posted here
-CHAR_CHANNEL = "@lookism_chardatabase"
+# Character database group/channel — every uploaded character is posted here
+CHAR_CHANNEL = -1004377398949
 CHAR_ID_PREFIX = "LKM"
 
 # Rarity tiers: shorthand letter (used in /up and /edit) -> display label
