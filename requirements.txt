@@ -1,7 +1,2 @@
-aiosqlite
-handlers
-config
-database
-aiogram
 aiogram
 aiosqlite
