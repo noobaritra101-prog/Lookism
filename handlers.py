@@ -268,6 +268,93 @@ async def cmd_mywons(message: Message):
     await message.reply(f"<b>You Wons (\u20a9) : {won} \u20a9</b>")
 
 
+# ---------- /data ----------
+
+def data_caption(name: str, rarity_display: str) -> str:
+    return (
+        f"<b>Name :</b> {name}\n"
+        f"<b>Level :</b> 1\n"
+        f"<b>Rarity :</b> {rarity_display}\n"
+        f"<b>Character Fragments :</b> 0"
+    )
+
+
+def data_keyboard(char_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Info", callback_data=f"data_info:{char_id}"),
+                InlineKeyboardButton(text="Moves", callback_data=f"data_moves:{char_id}"),
+            ],
+            [
+                InlineKeyboardButton(text="Stats", callback_data=f"data_stats:{char_id}"),
+                InlineKeyboardButton(text="Level Up", callback_data=f"data_levelup:{char_id}"),
+            ],
+        ]
+    )
+
+
+@router.message(Command("data"))
+async def cmd_data(message: Message):
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.reply("Usage: <code>/data &lt;character name&gt;</code>")
+        return
+
+    name_query = parts[1].strip()
+    character = await db.find_character_by_name(name_query)
+    if not character:
+        await message.reply(f"No character found matching <b>{name_query}</b>.")
+        return
+
+    rarity_display = RARITIES.get(character["rarity"], character["rarity"] or "—")
+    caption = data_caption(character["name"], rarity_display)
+
+    await message.answer_photo(
+        photo=character["file_id"],
+        caption=caption,
+        reply_markup=data_keyboard(character["char_id"]),
+    )
+
+
+@router.callback_query(F.data.startswith("data_info:"))
+async def data_info(callback: CallbackQuery):
+    char_id = callback.data.split(":", 1)[1]
+    character = await db.get_character(char_id)
+    if not character:
+        await callback.answer("That character no longer exists.", show_alert=True)
+        return
+
+    rarity_display = RARITIES.get(character["rarity"], character["rarity"] or "—")
+    caption = data_caption(character["name"], rarity_display)
+    try:
+        await callback.message.edit_caption(caption=caption, reply_markup=data_keyboard(char_id))
+    except Exception:
+        pass  # caption already showing this
+    await callback.answer()
+
+
+DATA_UNAVAILABLE_LABELS = {
+    "data_moves": "Moves",
+    "data_stats": "Stats",
+    "data_levelup": "Level Up",
+}
+
+
+@router.callback_query(F.data.startswith(("data_moves:", "data_stats:", "data_levelup:")))
+async def data_unavailable(callback: CallbackQuery):
+    prefix, char_id = callback.data.split(":", 1)
+    label = DATA_UNAVAILABLE_LABELS[prefix]
+    try:
+        await callback.message.edit_caption(
+            caption=f"<b>{label} — Not available yet.</b>",
+            reply_markup=data_keyboard(char_id),
+        )
+    except Exception:
+        pass  # caption already showing this
+    await callback.answer()
+
+
 # ---------- /daily ----------
 
 @router.message(Command("daily"))
