@@ -28,8 +28,8 @@ CHAR_ID_PREFIX = "LKM"
 
 # Rarity tiers: shorthand letter (used in /up and /edit) -> display label
 RARITIES = {
-    "C": "⟐ Common",
-    "L": "⟒ Legendary",
+    "C": "⟐ Novice",
+    "L": "⟒ Advanced",
     "P": "✥ Pinnacle",
     "T": "✵ Transcended",
 }
