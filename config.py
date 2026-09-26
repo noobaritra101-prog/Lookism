@@ -37,7 +37,7 @@ RARITIES = {
 # Database backup group — the bot must be a member (with pin rights) here.
 # NOTE: if this is a supergroup, Telegram IDs usually look like -100XXXXXXXXXX.
 # If -3000061838 below doesn't work, try -1003000061838 instead.
-DB_BACKUP_GROUP_ID = -3000061838
+DB_BACKUP_GROUP_ID = -1003000061838
 DB_BACKUP_INTERVAL_MINUTES = 20
 
 DB_PATH = "lookism.db"
