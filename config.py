@@ -1,0 +1,32 @@
+import os
+
+# Put your bot token here or set it as an environment variable named BOT_TOKEN
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8912786516:AAEkgQdftDQUHjKLKnx7pwceDFRtVQbrTQU")
+
+OWNER_ID = 5716292610
+MODERATOR_IDS = [1243698238, 7964904329]
+
+
+def is_admin(user_id: int) -> bool:
+    """Owner + moderators are treated as admins for commands like /upload."""
+    return user_id == OWNER_ID or user_id in MODERATOR_IDS
+
+
+# TODO: replace with your real group invite link
+MAIN_GROUP_LINK = "https://t.me/your_group_link"
+
+BOT_LINK = "https://t.me/aLookism_bot"
+BOT_USERNAME = "aLookism_bot"  # without @, used to check a user's bio
+
+DAILY_REWARD = 100
+DAILY_BIO_BONUS = 100
+DAILY_COOLDOWN_HOURS = 24
+
+DB_PATH = "lookism.db"
+
+# Starter characters: internal_key -> display name
+STARTERS = {
+    "daniel": "Daniel Park",
+    "jake": "Jake Kim",
+    "johan": "Johan Seong",
+}
