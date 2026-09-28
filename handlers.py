@@ -1,3 +1,8 @@
+import asyncio
+import html
+import re
+import time
+from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -14,6 +19,7 @@ from aiogram.types import (
     FSInputFile,
 )
 
+import config as _config
 import database as db
 from config import (
     STARTERS,
@@ -722,30 +728,96 @@ async def cmd_rm(message: Message, bot: Bot):
     await message.reply(f"🗑️ <b>{character['name']}</b> (<b>{char_id}</b>) has been removed.")
 
 
-# ---------- /allup (owner/moderator only) — list every uploaded character ----------
+# ---------- /allup (owner/moderator only) — list uploaded characters by category ----------
+
+ALLUP_PAGE_CHARS = 3800
+
+
+async def build_allup_page(rarity_code: str, page: int):
+    """Returns (text, page, total_pages) for one rarity category."""
+    characters = await db.list_characters_by_rarity(rarity_code)
+    rarity_display = RARITIES.get(rarity_code, rarity_code)
+    header = f"<b>Uploaded Characters — {rarity_display}</b> ({len(characters)})\n\n"
+
+    if not characters:
+        return header + "<i>No characters in this category yet.</i>", 0, 1
+
+    pages, chunk = [], ""
+    for character in characters:
+        line = f"<b>{character['char_id']}</b> — {html.escape(character['name'] or '')}\n"
+        if len(chunk) + len(line) > ALLUP_PAGE_CHARS:
+            pages.append(chunk)
+            chunk = ""
+        chunk += line
+    if chunk:
+        pages.append(chunk)
+
+    page = max(0, min(page, len(pages) - 1))
+    return header + pages[page], page, len(pages)
+
+
+def allup_keyboard(active_code: str, page: int, total_pages: int, locked_user_id: int) -> InlineKeyboardMarkup:
+    # 4 category buttons in 2 rows; the active one is marked
+    buttons = [
+        InlineKeyboardButton(
+            text=("• " if code == active_code else "") + display,
+            callback_data=f"allup:{code}:0:{locked_user_id}",
+        )
+        for code, display in list(RARITIES.items())[:4]
+    ]
+    rows = [buttons[:2], buttons[2:4]]
+    rows = [row for row in rows if row]
+
+    # page arrows only show up when a category is too long for one message
+    if total_pages > 1:
+        rows.append(
+            [
+                InlineKeyboardButton(text="◀️", callback_data=f"allup:{active_code}:{page - 1}:{locked_user_id}"),
+                InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="allup_noop"),
+                InlineKeyboardButton(text="▶️", callback_data=f"allup:{active_code}:{page + 1}:{locked_user_id}"),
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
 
 @router.message(Command("allup"))
 async def cmd_allup(message: Message):
     if not is_admin(message.from_user.id):
         return
 
-    characters = await db.list_characters()
-    if not characters:
-        await message.reply("No characters uploaded yet.")
+    if not RARITIES:
+        await message.reply("No rarity categories configured.")
         return
 
-    header = "<b>Uploaded Characters</b>\n\n"
-    chunk = header
-    for character in characters:
-        rarity_display = RARITIES.get(character["rarity"], character["rarity"] or "—")
-        line = f"<b>{character['char_id']}</b> — {character['name']} ({rarity_display})\n"
-        if len(chunk) + len(line) > 4000:
-            await message.reply(chunk)
-            chunk = ""
-        chunk += line
+    first_code = next(iter(RARITIES))
+    text, page, total = await build_allup_page(first_code, 0)
+    await message.answer(text, reply_markup=allup_keyboard(first_code, page, total, message.from_user.id))
 
-    if chunk:
-        await message.reply(chunk)
+
+@router.callback_query(F.data == "allup_noop")
+async def allup_noop(callback: CallbackQuery):
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("allup:"))
+async def allup_switch(callback: CallbackQuery):
+    _, code, page_raw, locked_user_id = callback.data.split(":", 3)
+
+    if callback.from_user.id != int(locked_user_id) or not is_admin(callback.from_user.id):
+        await callback.answer("🔒 Only the person who ran /allup can use this.", show_alert=True)
+        return
+    if code not in RARITIES:
+        await callback.answer("Unknown category.", show_alert=True)
+        return
+
+    text, page, total = await build_allup_page(code, int(page_raw))
+    try:
+        await callback.message.edit_text(
+            text, reply_markup=allup_keyboard(code, page, total, callback.from_user.id)
+        )
+    except Exception:
+        pass  # same category tapped again — nothing changed
+    await callback.answer()
 
 
 # ---------- database backup (used here manually, and by main.py's scheduled loop) ----------
@@ -789,3 +861,199 @@ async def cmd_backup(message: Message, bot: Bot):
         await status.edit_text("✅ <b>Database backed up</b> — old backup removed, new one pinned.")
     except Exception as e:
         await status.edit_text(f"❌ Backup failed: <code>{e}</code>")
+
+
+# ---------- /guess — guess the character, earn wons ----------
+
+# Tweak any of these by adding the same name to config.py
+GUESS_REWARD = getattr(_config, "GUESS_REWARD", 10)                                # wons for a win
+GUESS_TIMEOUT_SECONDS = getattr(_config, "GUESS_TIMEOUT_SECONDS", 60)              # auto-end after
+GUESS_START_COOLDOWN_SECONDS = getattr(_config, "GUESS_START_COOLDOWN_SECONDS", 120)  # per-user, between /guess
+GUESS_DAILY_WIN_LIMIT = getattr(_config, "GUESS_DAILY_WIN_LIMIT", 10)              # max rewarded wins per user/day
+
+ACTIVE_GUESSES: dict = {}          # chat_id -> game dict (one active game per chat)
+_last_guess_start: dict = {}       # user_id -> monotonic time of their last /guess
+_guess_chat_locks = defaultdict(asyncio.Lock)
+
+
+def _normalize(text: str) -> str:
+    text = re.sub(r"[^\w\s]", "", text.lower())
+    return " ".join(text.split())
+
+
+def _is_correct_guess(guess: str, name: str) -> bool:
+    """Full name, or any single word of the name (3+ letters), e.g. 'daniel park' or 'daniel'."""
+    g = _normalize(guess)
+    if not g:
+        return False
+    n = _normalize(name)
+    if g == n:
+        return True
+    return any(len(word) >= 3 and g == word for word in n.split())
+
+
+def guess_post_keyboard(url: Optional[str]) -> Optional[InlineKeyboardMarkup]:
+    if not url:
+        return None
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="🎯 Go to Guess Post", url=url)]]
+    )
+
+
+async def _guess_timeout(bot: Bot, chat_id: int, game: dict):
+    try:
+        await asyncio.sleep(GUESS_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        return
+
+    if ACTIVE_GUESSES.get(chat_id) is not game:
+        return
+    ACTIVE_GUESSES.pop(chat_id, None)
+
+    name = html.escape(game["name"])
+    try:
+        await bot.edit_message_caption(
+            chat_id=chat_id,
+            message_id=game["message_id"],
+            caption=f"<b>⏰ Time's up!</b>\n\nNobody guessed it. It was <b>{name}</b>.",
+        )
+    except Exception:
+        pass
+    try:
+        await bot.send_message(
+            chat_id,
+            f"⏰ <b>Time's up!</b> The character was <b>{name}</b>.",
+            reply_markup=guess_post_keyboard(game["url"]),
+        )
+    except Exception:
+        pass
+
+
+@router.message(Command("guess"))
+async def cmd_guess(message: Message, bot: Bot):
+    if message.from_user is None:
+        return
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+
+    # one start at a time per chat, so two quick /guess can't both slip through
+    async with _guess_chat_locks[chat_id]:
+        # 1) already an active game in this chat
+        active = ACTIVE_GUESSES.get(chat_id)
+        if active:
+            await message.reply(
+                "⚠️ A guess round is already running here.\n"
+                "Finish it (or wait for it to end) before starting another.",
+                reply_markup=guess_post_keyboard(active["url"]),
+            )
+            return
+
+        # 2) must have started the bot (needed to receive wons)
+        if not await db.get_user(user_id):
+            await message.reply(
+                "Please start the bot in DM first to play.",
+                reply_markup=start_in_dm_keyboard(BOT_USERNAME),
+            )
+            return
+
+        # 3) per-user cooldown
+        elapsed = time.monotonic() - _last_guess_start.get(user_id, -1e9)
+        if elapsed < GUESS_START_COOLDOWN_SECONDS:
+            remaining = int(GUESS_START_COOLDOWN_SECONDS - elapsed) + 1
+            await message.reply(f"⏳ Slow down! You can start another guess in <b>{remaining}s</b>.")
+            return
+
+        character = await db.get_random_character()
+        if not character:
+            await message.reply("No characters in the database yet.")
+            return
+
+        caption = (
+            "<b>🎯 Guess the Character!</b>\n\n"
+            "Send the character's name in this chat.\n\n"
+            f"🏆 Reward: <b>{GUESS_REWARD} \u20a9</b>\n"
+            f"⏱ Time: <b>{GUESS_TIMEOUT_SECONDS}s</b>"
+        )
+        sent = await message.answer_photo(photo=character["file_id"], caption=caption)
+
+        try:
+            url = sent.get_url()  # None in private chats
+        except Exception:
+            url = None
+
+        game = {
+            "name": character["name"],
+            "message_id": sent.message_id,
+            "url": url,
+            "started_by": user_id,
+            "notified": set(),
+        }
+        ACTIVE_GUESSES[chat_id] = game
+        _last_guess_start[user_id] = time.monotonic()
+        game["task"] = asyncio.create_task(_guess_timeout(bot, chat_id, game))
+
+
+async def _has_active_guess(message: Message) -> bool:
+    return message.chat.id in ACTIVE_GUESSES
+
+
+@router.message(F.text, ~F.text.startswith("/"), _has_active_guess)
+async def on_guess_message(message: Message, bot: Bot):
+    chat_id = message.chat.id
+    game = ACTIVE_GUESSES.get(chat_id)
+    if not game or message.from_user is None:
+        return
+
+    if len(message.text) > 64 or not _is_correct_guess(message.text, game["name"]):
+        return  # wrong guess: stay silent, no spam
+
+    user_id = message.from_user.id
+
+    # correct name, but check the player is allowed to earn
+    if not await db.get_user(user_id):
+        if user_id not in game["notified"]:
+            game["notified"].add(user_id)
+            await message.reply(
+                "Right answer! But you need to start the bot in DM to earn wons.",
+                reply_markup=start_in_dm_keyboard(BOT_USERNAME),
+            )
+        return
+
+    wins_today = await db.get_guess_wins_today(user_id)
+    if wins_today >= GUESS_DAILY_WIN_LIMIT:
+        if user_id not in game["notified"]:
+            game["notified"].add(user_id)
+            await message.reply(
+                f"🚫 You've reached today's limit of <b>{GUESS_DAILY_WIN_LIMIT}</b> guess wins. "
+                "Come back tomorrow — let someone else take this one!"
+            )
+        return
+
+    # claim the round atomically (no await between check and pop)
+    if ACTIVE_GUESSES.get(chat_id) is not game:
+        return
+    ACTIVE_GUESSES.pop(chat_id, None)
+    game["task"].cancel()
+
+    await db.add_won(user_id, GUESS_REWARD)
+    await db.add_guess_win(user_id)
+
+    name = html.escape(game["name"])
+    mention = f'<a href="tg://user?id={user_id}">{html.escape(message.from_user.full_name)}</a>'
+
+    try:
+        await bot.edit_message_caption(
+            chat_id=chat_id,
+            message_id=game["message_id"],
+            caption=f"<b>✅ Guessed!</b>\n\nIt was <b>{name}</b>.",
+        )
+    except Exception:
+        pass
+
+    await message.reply(
+        f"🎉 {mention} guessed it right!\n\n"
+        f"Character: <b>{name}</b>\n"
+        f"Reward: <b>+{GUESS_REWARD} \u20a9</b>\n"
+        f"<i>Daily wins: {wins_today + 1}/{GUESS_DAILY_WIN_LIMIT}</i>",
+        reply_markup=guess_post_keyboard(game["url"]),
+    )
