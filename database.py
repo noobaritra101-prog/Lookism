@@ -43,6 +43,16 @@ async def init_db():
             )
             """
         )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS guess_wins (
+                user_id INTEGER,
+                day TEXT,
+                wins INTEGER DEFAULT 0,
+                PRIMARY KEY (user_id, day)
+            )
+            """
+        )
         # migrations for DBs created before these columns existed
         async with db.execute("PRAGMA table_info(users)") as cur:
             columns = [row[1] async for row in cur]
@@ -253,3 +263,49 @@ async def list_characters():
         db.row_factory = aiosqlite.Row
         async with db.execute("SELECT * FROM characters ORDER BY char_id") as cur:
             return await cur.fetchall()
+
+
+async def list_characters_by_rarity(rarity: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM characters WHERE rarity = ? ORDER BY char_id", (rarity,)
+        ) as cur:
+            return await cur.fetchall()
+
+
+async def get_random_character():
+    """One random character for the /guess game."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM characters ORDER BY RANDOM() LIMIT 1") as cur:
+            return await cur.fetchone()
+
+
+# ---------- /guess daily limit ----------
+
+def _today() -> str:
+    return datetime.utcnow().date().isoformat()
+
+
+async def get_guess_wins_today(user_id: int) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT wins FROM guess_wins WHERE user_id = ? AND day = ?", (user_id, _today())
+        ) as cur:
+            row = await cur.fetchone()
+            return row[0] if row else 0
+
+
+async def add_guess_win(user_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO guess_wins (user_id, day, wins) VALUES (?, ?, 1)
+            ON CONFLICT(user_id, day) DO UPDATE SET wins = wins + 1
+            """,
+            (user_id, _today()),
+        )
+        # keep the table small: drop rows older than today
+        await db.execute("DELETE FROM guess_wins WHERE day < ?", (_today(),))
+        await db.commit()
