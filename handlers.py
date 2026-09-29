@@ -1093,7 +1093,6 @@ async def on_guess_message(message: Message, bot: Bot):
 BATTLE_CHALLENGE_SECONDS = getattr(_config, "BATTLE_CHALLENGE_SECONDS", 60)   # accept/reject window
 BATTLE_TURN_SECONDS = getattr(_config, "BATTLE_TURN_SECONDS", 90)             # time per draft/ready step
 BATTLE_MAX_SKIPS = 2
-CAPTION_LIMIT = 1024  # Telegram caption limit (the message is a photo)
 
 STAT_NAMES = ["Power", "Speed", "Durability", "Technique", "Instinct", "Willpower", "Presence"]
 SLOT_COUNT = len(STAT_NAMES)
@@ -1128,13 +1127,6 @@ def _bar(value: Optional[int]) -> str:
     return "●" * value + "○" * (3 - value)
 
 
-def _stat_block(stats: Optional[list], compact: bool = False) -> str:
-    stats = stats or [None] * 7
-    if compact:
-        return "  ".join(f"{n[:3]} {v}" for n, v in zip(STAT_NAMES, stats))
-    return "\n".join(f"⦿  {n:<14} ➜  {_bar(v)}" for n, v in zip(STAT_NAMES, stats))
-
-
 def _side_of(battle: dict, user_id: int) -> Optional[int]:
     if user_id == battle["p1"]["id"]:
         return 1
@@ -1156,11 +1148,6 @@ def _used_char_ids(battle: dict) -> set:
 
 def _short(name: str, limit: int = 16) -> str:
     return html.escape(name if len(name) <= limit else name[: limit - 1] + "…")
-
-
-def _plain_len(text: str) -> int:
-    """Visible length of an HTML string (what Telegram counts against the caption limit)."""
-    return len(html.unescape(re.sub(r"<[^>]+>", "", text)))
 
 
 def _roster_block(battle: dict, side: int) -> str:
@@ -1186,7 +1173,7 @@ def challenge_text(battle: dict, footer: Optional[str] = None) -> str:
     )
 
 
-def render_battle_card(battle: dict, footer: Optional[str] = None, compact: bool = False) -> str:
+def render_battle_card(battle: dict, footer: Optional[str] = None) -> str:
     p1, p2 = battle["p1"], battle["p2"]
     pulled = battle["pending"] if battle["state"] == "drafting" else None
 
@@ -1213,11 +1200,8 @@ def render_battle_card(battle: dict, footer: Optional[str] = None, compact: bool
     pulled_block = ""
     if pulled:
         current = _player(battle, battle["turn"])
-        rarity_display = RARITIES.get(pulled["rarity"], pulled["rarity"] or "—")
         pulled_block = (
             f"{_mention(current['id'], current['name'])} pulled <b>{html.escape(pulled['name'])}</b>\n"
-            f"Rarity : {rarity_display}\n"
-            f"{_stat_block(get_battle_stats(pulled), compact=compact)}\n"
             "━━━━━━━━━━━━━━━━━━━\n"
         )
 
@@ -1295,8 +1279,6 @@ async def _refresh_board(
     has_photo = bool(battle.get("base_image"))
     if text is None:
         text = render_battle_card(battle, footer=footer)
-        if has_photo and _plain_len(text) > CAPTION_LIMIT:
-            text = render_battle_card(battle, footer=footer, compact=True)
     markup = battle_board_keyboard(battle) if keyboard else None
 
     try:
