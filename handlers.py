@@ -90,7 +90,13 @@ CHOOSE_TEXT = (
 VALID_UPLOAD_KEYS = {
     "start": "start image",
     "choose": "character choose image",
+    "dbattle_accept": "/dbattle accept image",
+    "dbattle_reject": "/dbattle reject image",
 }
+
+
+def upload_queries_text() -> str:
+    return "\n".join(f"• <b>{key}</b> — {label}" for key, label in VALID_UPLOAD_KEYS.items())
 
 
 # ---------- keyboards ----------
@@ -221,18 +227,14 @@ async def cmd_upload(message: Message):
     if len(parts) < 2:
         await message.reply(
             "Usage: send/reply to a photo with <code>/upload &lt;query&gt;</code>\n\n"
-            "Available queries:\n"
-            "• <b>start</b> — start image\n"
-            "• <b>choose</b> — character choose image"
+            "Available queries:\n" + upload_queries_text()
         )
         return
 
-    query = parts[1].strip().lower()
+    query = parts[1].strip().lower().replace(" ", "_")  # "dbattle accept" == "dbattle_accept"
     if query not in VALID_UPLOAD_KEYS:
         await message.reply(
-            "Unknown query. Available queries:\n"
-            "• <b>start</b> — start image\n"
-            "• <b>choose</b> — character choose image"
+            "Unknown query. Available queries:\n" + upload_queries_text()
         )
         return
 
@@ -1074,12 +1076,27 @@ async def on_guess_message(message: Message, bot: Bot):
     )
 
 
-# ---------- /dbattle — Lookism Roster War ----------
+# ---------- /dbattle — Lookism Roster War (Versus-style draft) ----------
+#
+# Flow: challenge -> accept/reject -> draft -> ready check -> clash.
+# Draft: players alternate turns. On your turn you 🎴 pull a random character,
+# then assign it to one of your 7 open slots (Power, Speed, Durability,
+# Technique, Instinct, Willpower, Presence) or ⏭ skip it (max 2 skips each).
+# Clash: each slot compares that one stat between the two characters sitting
+# in it. Higher stat wins the slot (+1), a tie splits it (+0.5 each).
+# Highest total wins; a tied score is broken by total stat points.
 
 BATTLE_CHALLENGE_SECONDS = getattr(_config, "BATTLE_CHALLENGE_SECONDS", 60)   # accept/reject window
-BATTLE_TURN_SECONDS = getattr(_config, "BATTLE_TURN_SECONDS", 45)             # time to pull on your turn
+BATTLE_TURN_SECONDS = getattr(_config, "BATTLE_TURN_SECONDS", 90)             # time per draft/ready step
+BATTLE_MAX_SKIPS = 2
 
 STAT_NAMES = ["Power", "Speed", "Durability", "Technique", "Instinct", "Willpower", "Presence"]
+STAT_ICONS = ["💪", "💨", "🛡", "🎯", "👁", "🔥", "👑"]
+SLOT_COUNT = len(STAT_NAMES)
+
+# Image keys managed with /upload (see VALID_UPLOAD_KEYS)
+BATTLE_ACCEPT_IMAGE_KEY = "dbattle_accept"
+BATTLE_REJECT_IMAGE_KEY = "dbattle_reject"
 
 ACTIVE_BATTLES: dict = {}     # chat_id -> battle dict (one per chat)
 _battle_users: set = set()    # user ids currently in a battle (pending or running)
@@ -1122,33 +1139,78 @@ def _stat_block(stats: Optional[list]) -> str:
     return "\n".join(f"⦿  {n:<14} ➜  {_bar(v)}" for n, v in zip(STAT_NAMES, stats))
 
 
+def _side_of(battle: dict, user_id: int) -> Optional[int]:
+    if user_id == battle["p1"]["id"]:
+        return 1
+    if user_id == battle["p2"]["id"]:
+        return 2
+    return None
+
+
+def _player(battle: dict, side: int) -> dict:
+    return battle["p1"] if side == 1 else battle["p2"]
+
+
+def _used_char_ids(battle: dict) -> set:
+    used = {c["char_id"] for roster in battle["rosters"].values() for c in roster.values()}
+    if battle["pending"]:
+        used.add(battle["pending"]["char_id"])
+    return used
+
+
+def _short(name: str, limit: int = 16) -> str:
+    return html.escape(name if len(name) <= limit else name[: limit - 1] + "…")
+
+
+def _roster_block(battle: dict, side: int) -> str:
+    roster = battle["rosters"][side]
+    lines = []
+    for i, stat in enumerate(STAT_NAMES):
+        card = roster.get(i)
+        if card:
+            value = get_battle_stats(card)[i]
+            lines.append(f"{STAT_ICONS[i]} {stat} ➜ {_short(card['name'])} {_bar(value)}")
+        else:
+            lines.append(f"{STAT_ICONS[i]} {stat} ➜ —")
+    return "\n".join(lines)
+
+
 def render_battle_card(battle: dict, footer: Optional[str] = None) -> str:
     p1, p2 = battle["p1"], battle["p2"]
-    pulls = battle["pulls"]
 
-    def stats_of(i):
-        return get_battle_stats(pulls[i]) if pulls[i] else None
+    if footer is None:
+        if battle["state"] == "drafting":
+            current = _player(battle, battle["turn"])
+            action = "assign the card" if battle["pending"] else "pull a card"
+            footer = f"Turn : {_mention(current['id'], current['name'])} — {action}"
+        elif battle["state"] == "ready":
+            waiting = [
+                _mention(_player(battle, s)["id"], _player(battle, s)["name"])
+                for s in (1, 2) if not battle["ready"][s]
+            ]
+            footer = "Ready check — waiting for " + " & ".join(waiting)
+        else:
+            footer = "—"
 
-    if pulls[1] and pulls[2]:
-        pulled = f"{html.escape(pulls[1]['name'])} vs {html.escape(pulls[2]['name'])}"
-    elif pulls[1]:
-        pulled = f"{html.escape(pulls[1]['name'])} vs ?"
-    else:
-        pulled = "—"
-
-    current = battle["p1"] if battle["turn"] == 1 else battle["p2"]
-    turn_line = footer or f"Turn : {_mention(current['id'], current['name'])}"
+    offers = [
+        html.escape(_player(battle, s)["name"]) for s in (1, 2) if battle["draw"][s]
+    ]
+    if offers and battle["state"] == "drafting":
+        footer += f"\n🤝 Draw offered by {', '.join(offers)}"
 
     return (
         "<b>LOOKISM ROSTER WAR</b>\n"
         "━━━━━━━━━━━━━━━━━━━\n"
-        f"User 1 : {_mention(p1['id'], p1['name'])}\n{_stat_block(stats_of(1))}\n\n"
-        f"User 2 : {_mention(p2['id'], p2['name'])}\n{_stat_block(stats_of(2))}\n"
+        f"User 1 : {_mention(p1['id'], p1['name'])}  ({len(battle['rosters'][1])}/{SLOT_COUNT})\n"
+        f"{_roster_block(battle, 1)}\n\n"
+        f"User 2 : {_mention(p2['id'], p2['name'])}  ({len(battle['rosters'][2])}/{SLOT_COUNT})\n"
+        f"{_roster_block(battle, 2)}\n"
         "━━━━━━━━━━━━━━━━━━━\n"
-        f"{turn_line}\n"
-        f"Pulled : {pulled}"
+        f"{footer}"
     )
 
+
+# ---------- keyboards ----------
 
 def battle_challenge_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
@@ -1159,13 +1221,77 @@ def battle_challenge_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def battle_pull_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🎴 Pull Character", callback_data="dbattle:pull")]]
-    )
+def battle_board_keyboard(battle: dict) -> Optional[InlineKeyboardMarkup]:
+    if battle["state"] == "drafting":
+        rows = []
+        if not battle["pending"]:
+            rows.append([InlineKeyboardButton(text="🎴 Pull Character", callback_data="dbattle:pull")])
+        rows.append([InlineKeyboardButton(text="🤝 Let's Draw", callback_data="dbattle:draw")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+    if battle["state"] == "ready":
+        return InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="✅ Ready", callback_data="dbattle:ready")]]
+        )
+    return None
+
+
+def battle_card_keyboard(battle: dict, side: int) -> InlineKeyboardMarkup:
+    """Slot buttons for the pulled card — only the slots this player hasn't filled yet."""
+    roster = battle["rosters"][side]
+    buttons = [
+        InlineKeyboardButton(text=f"{STAT_ICONS[i]} {STAT_NAMES[i]}", callback_data=f"dbattle:slot:{i}")
+        for i in range(SLOT_COUNT) if i not in roster
+    ]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    skips = battle["skips"][side]
+    if skips > 0:
+        rows.append([InlineKeyboardButton(text=f"⏭ Skip Card ({skips} left)", callback_data="dbattle:skip")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# ---------- helpers ----------
+
+async def _refresh_board(bot: Bot, battle: dict, footer: Optional[str] = None, keyboard=True):
+    try:
+        await bot.edit_message_text(
+            chat_id=battle["chat_id"],
+            message_id=battle["message_id"],
+            text=render_battle_card(battle, footer=footer),
+            reply_markup=battle_board_keyboard(battle) if keyboard else None,
+        )
+    except Exception:
+        pass  # message unchanged / deleted
+
+
+async def _close_card_message(bot: Bot, battle: dict, note: str):
+    """Strips the buttons from the pulled-card photo and appends a note to its caption."""
+    msg_id = battle.get("card_msg_id")
+    battle["card_msg_id"] = None
+    if not msg_id:
+        return
+    caption = battle.get("card_caption") or ""
+    try:
+        await bot.edit_message_caption(
+            chat_id=battle["chat_id"], message_id=msg_id,
+            caption=f"{caption}\n\n{note}", reply_markup=None,
+        )
+    except Exception:
+        pass
+
+
+async def _send_battle_image(bot: Bot, chat_id: int, key: str, caption: str):
+    """Sends the image uploaded with /upload <key>, if there is one. Text-only if not."""
+    file_id = await db.get_image(key)
+    if not file_id:
+        return
+    try:
+        await bot.send_photo(chat_id, photo=file_id, caption=caption)
+    except Exception:
+        pass
 
 
 def _end_battle(chat_id: int, battle: dict):
+    battle["state"] = "done"
     if ACTIVE_BATTLES.get(chat_id) is battle:
         ACTIVE_BATTLES.pop(chat_id, None)
     _battle_users.discard(battle["p1"]["id"])
@@ -1177,7 +1303,7 @@ def _end_battle(chat_id: int, battle: dict):
 
 def _arm_battle_timer(bot: Bot, chat_id: int, battle: dict, seconds: int):
     task = battle.get("task")
-    if task:
+    if task and task is not asyncio.current_task():
         task.cancel()
     battle["task"] = asyncio.create_task(_battle_timeout(bot, chat_id, battle, seconds))
 
@@ -1192,60 +1318,66 @@ async def _battle_timeout(bot: Bot, chat_id: int, battle: dict, seconds: int):
 
     if battle["state"] == "pending":
         footer = "⌛ Challenge expired — no answer."
+    elif battle["state"] == "ready":
+        idle = [html.escape(_player(battle, s)["name"]) for s in (1, 2) if not battle["ready"][s]]
+        footer = f"⏰ Battle cancelled — {' & '.join(idle)} didn't ready up in time."
     else:
-        idle = battle["p1"] if battle["turn"] == 1 else battle["p2"]
-        footer = f"⏰ Battle cancelled — {html.escape(idle['name'])} didn't pull in time."
+        idle = _player(battle, battle["turn"])
+        footer = f"⏰ Battle cancelled — {html.escape(idle['name'])} didn't play in time."
 
+    await _close_card_message(bot, battle, "⏰ Expired")
     _end_battle(chat_id, battle)
-    try:
-        await bot.edit_message_text(
-            chat_id=chat_id,
-            message_id=battle["message_id"],
-            text=render_battle_card(battle, footer=footer),
-            reply_markup=None,
-        )
-    except Exception:
-        pass
+    await _refresh_board(bot, battle, footer=footer, keyboard=False)
 
 
-def resolve_battle(battle: dict):
-    """Damage (Power+Technique), Tempo (Speed+Instinct), Endurance (Durability+Willpower);
-    most categories wins, Presence breaks a tie."""
-    a = get_battle_stats(battle["pulls"][1])
-    b = get_battle_stats(battle["pulls"][2])
+def resolve_battle(battle: dict) -> str:
+    """Slot-by-slot clash: each slot compares its own stat. Win = +1, tie = +0.5 each.
+    A tied total is broken by total stat points across the roster."""
     p1, p2 = battle["p1"], battle["p2"]
+    r1, r2 = battle["rosters"][1], battle["rosters"][2]
 
-    categories = [
-        ("⚔️ Damage", "Power + Technique", a[0] + a[3], b[0] + b[3]),
-        ("💨 Tempo", "Speed + Instinct", a[1] + a[4], b[1] + b[4]),
-        ("🛡 Endurance", "Durability + Willpower", a[2] + a[5], b[2] + b[5]),
-    ]
-
-    points1 = points2 = 0
+    score1 = score2 = 0.0
+    total1 = total2 = 0
     lines = []
-    for label, formula, x, y in categories:
-        if x > y:
-            points1 += 1
-            winner = html.escape(p1["name"])
-        elif y > x:
-            points2 += 1
-            winner = html.escape(p2["name"])
+    for i, stat in enumerate(STAT_NAMES):
+        c1, c2 = r1[i], r2[i]
+        v1, v2 = get_battle_stats(c1)[i], get_battle_stats(c2)[i]
+        total1 += v1
+        total2 += v2
+        if v1 > v2:
+            score1 += 1
+            outcome = f"✅ {html.escape(p1['name'])}"
+        elif v2 > v1:
+            score2 += 1
+            outcome = f"✅ {html.escape(p2['name'])}"
         else:
-            winner = "Draw"
-        lines.append(f"{label} ({formula}): <b>{x}</b> vs <b>{y}</b> ➜ {winner}")
+            score1 += 0.5
+            score2 += 0.5
+            outcome = "🤝 Tie"
+        lines.append(
+            f"{STAT_ICONS[i]} <b>{stat}</b>: {_short(c1['name'], 14)} ({v1}) vs "
+            f"{_short(c2['name'], 14)} ({v2}) ➜ {outcome}"
+        )
 
-    if points1 != points2:
-        champion = p1 if points1 > points2 else p2
+    def fmt(x: float) -> str:
+        return str(int(x)) if x == int(x) else str(x)
+
+    lines.append(f"\n<b>Score :</b> {fmt(score1)} – {fmt(score2)}")
+
+    if score1 != score2:
+        champion = p1 if score1 > score2 else p2
         verdict = f"🏆 Winner : {_mention(champion['id'], champion['name'])}"
-    elif a[6] != b[6]:
-        champion = p1 if a[6] > b[6] else p2
-        lines.append(f"👑 Presence tiebreak: <b>{a[6]}</b> vs <b>{b[6]}</b>")
+    elif total1 != total2:
+        champion = p1 if total1 > total2 else p2
+        lines.append(f"⚖️ Tiebreak — total stat points: <b>{total1}</b> vs <b>{total2}</b>")
         verdict = f"🏆 Winner : {_mention(champion['id'], champion['name'])}"
     else:
-        verdict = "🤝 It's a draw — both fighters are still standing."
+        verdict = "🤝 It's a draw — both rosters are perfectly matched."
 
     return "<b>⚔️ BATTLE RESULT</b>\n━━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines) + "\n\n" + verdict
 
+
+# ---------- /dbattle ----------
 
 @router.message(Command("dbattle"))
 async def cmd_dbattle(message: Message, bot: Bot):
@@ -1272,11 +1404,18 @@ async def cmd_dbattle(message: Message, bot: Bot):
         return
 
     battle = {
-        "state": "pending",
+        "state": "pending",                 # pending -> drafting -> ready -> done
+        "chat_id": chat_id,
         "p1": {"id": message.from_user.id, "name": message.from_user.full_name},
         "p2": {"id": target.id, "name": target.full_name},
         "turn": 1,
-        "pulls": {1: None, 2: None},
+        "rosters": {1: {}, 2: {}},          # slot index -> character row
+        "pending": None,                    # pulled character waiting for a slot
+        "card_msg_id": None,                # photo message carrying the slot buttons
+        "card_caption": "",
+        "skips": {1: BATTLE_MAX_SKIPS, 2: BATTLE_MAX_SKIPS},
+        "ready": {1: False, 2: False},
+        "draw": {1: False, 2: False},
         "message_id": None,
         "busy": False,
         "task": None,
@@ -1303,11 +1442,18 @@ async def cmd_dbattle(message: Message, bot: Bot):
 
 
 def _get_battle_for(callback: CallbackQuery):
+    """The battle whose board OR pulled-card message this button belongs to."""
     battle = ACTIVE_BATTLES.get(callback.message.chat.id)
-    if battle and battle["message_id"] == callback.message.message_id:
+    if battle and callback.message.message_id in (battle["message_id"], battle["card_msg_id"]):
         return battle
     return None
 
+
+async def _stale(callback: CallbackQuery):
+    await callback.answer("This button is no longer active.", show_alert=True)
+
+
+# ---------- accept / reject ----------
 
 @router.callback_query(F.data == "dbattle:accept")
 async def dbattle_accept(callback: CallbackQuery, bot: Bot):
@@ -1319,15 +1465,22 @@ async def dbattle_accept(callback: CallbackQuery, bot: Bot):
         await callback.answer("Only the challenged player can answer.", show_alert=True)
         return
 
+    chat_id = callback.message.chat.id
     battle["state"] = "drafting"
     battle["turn"] = random.choice([1, 2])
-    _arm_battle_timer(bot, callback.message.chat.id, battle, BATTLE_TURN_SECONDS)
-    await callback.message.edit_text(render_battle_card(battle), reply_markup=battle_pull_keyboard())
+    _arm_battle_timer(bot, chat_id, battle, BATTLE_TURN_SECONDS)
+    await callback.message.edit_text(render_battle_card(battle), reply_markup=battle_board_keyboard(battle))
     await callback.answer("Challenge accepted!")
+
+    # 🖼 ACCEPT IMAGE — set it with: /upload dbattle_accept  (reply to a photo)
+    await _send_battle_image(
+        bot, chat_id, BATTLE_ACCEPT_IMAGE_KEY,
+        f"⚔️ {_mention(battle['p2']['id'], battle['p2']['name'])} accepted the challenge!",
+    )
 
 
 @router.callback_query(F.data == "dbattle:reject")
-async def dbattle_reject(callback: CallbackQuery):
+async def dbattle_reject(callback: CallbackQuery, bot: Bot):
     battle = _get_battle_for(callback)
     if not battle or battle["state"] != "pending":
         await callback.answer("This challenge is no longer active.", show_alert=True)
@@ -1336,74 +1489,223 @@ async def dbattle_reject(callback: CallbackQuery):
         await callback.answer("Only the challenged player can answer.", show_alert=True)
         return
 
-    _end_battle(callback.message.chat.id, battle)
+    chat_id = callback.message.chat.id
+    _end_battle(chat_id, battle)
     await callback.message.edit_text(
         render_battle_card(battle, footer="❌ Challenge rejected."), reply_markup=None
     )
     await callback.answer()
 
+    # 🖼 REJECT IMAGE — set it with: /upload dbattle_reject  (reply to a photo)
+    await _send_battle_image(
+        bot, chat_id, BATTLE_REJECT_IMAGE_KEY,
+        f"❌ {_mention(battle['p2']['id'], battle['p2']['name'])} rejected the challenge.",
+    )
+
+
+# ---------- draft: pull / assign / skip ----------
 
 @router.callback_query(F.data == "dbattle:pull")
 async def dbattle_pull(callback: CallbackQuery, bot: Bot):
-    chat_id = callback.message.chat.id
     battle = _get_battle_for(callback)
-    if not battle or battle["state"] != "drafting":
-        await callback.answer("This battle is no longer active.", show_alert=True)
+    if not battle or battle["state"] != "drafting" or callback.message.message_id != battle["message_id"]:
+        await _stale(callback)
         return
 
-    turn = battle["turn"]
-    player = battle["p1"] if turn == 1 else battle["p2"]
+    side = battle["turn"]
+    player = _player(battle, side)
     if callback.from_user.id != player["id"]:
         await callback.answer("It's not your turn!", show_alert=True)
+        return
+    if battle["pending"]:
+        await callback.answer("Assign or skip your pulled card first.", show_alert=True)
         return
     if battle["busy"]:
         await callback.answer()
         return
 
+    chat_id = callback.message.chat.id
     battle["busy"] = True
     try:
+        used = _used_char_ids(battle)
         character = None
-        taken = battle["pulls"][1]["char_id"] if battle["pulls"][1] else None
-        for _ in range(5):  # both players never get the same character
-            character = await db.get_random_character()
-            if not character or character["char_id"] != taken:
+        for _ in range(10):  # never the same character twice in one battle
+            candidate = await db.get_random_character()
+            if not candidate:
+                await callback.answer("No characters in the database yet.", show_alert=True)
+                return
+            if candidate["char_id"] not in used:
+                character = candidate
                 break
         if not character:
-            await callback.answer("No characters in the database yet.", show_alert=True)
+            await callback.answer("Couldn't find a fresh character — try again.", show_alert=True)
             return
 
-        if ACTIVE_BATTLES.get(chat_id) is not battle:  # ended while we were fetching
-            await callback.answer()
+        if ACTIVE_BATTLES.get(chat_id) is not battle or battle["state"] != "drafting":
+            await callback.answer()  # ended while we were fetching
             return
 
-        battle["pulls"][turn] = character
         rarity_display = RARITIES.get(character["rarity"], character["rarity"] or "—")
+        caption = (
+            f"🎴 {_mention(player['id'], player['name'])} pulled "
+            f"<b>{html.escape(character['name'])}</b>\n"
+            f"Rarity : {rarity_display}\n\n"
+            f"{_stat_block(get_battle_stats(character))}"
+        )
+        battle["pending"] = character
+        battle["card_caption"] = caption
         try:
-            await bot.send_photo(
+            sent = await bot.send_photo(
                 chat_id,
                 photo=character["file_id"],
-                caption=(
-                    f"🎴 {_mention(player['id'], player['name'])} pulled "
-                    f"<b>{html.escape(character['name'])}</b>\nRarity : {rarity_display}"
-                ),
+                caption=caption + "\n\n<i>Pick a slot for this card ↓</i>",
+                reply_markup=battle_card_keyboard(battle, side),
             )
+            battle["card_msg_id"] = sent.message_id
         except Exception:
-            pass
+            battle["pending"] = None  # couldn't show the card, so don't strand the turn
+            await callback.answer("Couldn't show the card — pull again.", show_alert=True)
+            return
 
-        if turn == 1:
-            battle["turn"] = 2
-            _arm_battle_timer(bot, chat_id, battle, BATTLE_TURN_SECONDS)
-            await callback.message.edit_text(render_battle_card(battle), reply_markup=battle_pull_keyboard())
-            await callback.answer()
-        else:
-            _end_battle(chat_id, battle)
-            await callback.message.edit_text(
-                render_battle_card(battle, footer="Turn : finished ✅"), reply_markup=None
-            )
-            await bot.send_message(chat_id, resolve_battle(battle))
-            await callback.answer()
+        _arm_battle_timer(bot, chat_id, battle, BATTLE_TURN_SECONDS)
+        await _refresh_board(bot, battle)
+        await callback.answer()
     finally:
         battle["busy"] = False
+
+
+@router.callback_query(F.data.startswith("dbattle:slot:"))
+async def dbattle_slot(callback: CallbackQuery, bot: Bot):
+    battle = _get_battle_for(callback)
+    if (
+        not battle or battle["state"] != "drafting"
+        or callback.message.message_id != battle["card_msg_id"]
+        or not battle["pending"]
+    ):
+        await _stale(callback)
+        return
+
+    side = battle["turn"]
+    if callback.from_user.id != _player(battle, side)["id"]:
+        await callback.answer("It's not your turn!", show_alert=True)
+        return
+
+    try:
+        slot = int(callback.data.split(":")[2])
+    except (ValueError, IndexError):
+        await callback.answer()
+        return
+    if not 0 <= slot < SLOT_COUNT:
+        await callback.answer()
+        return
+    if slot in battle["rosters"][side]:
+        await callback.answer("That slot is already filled.", show_alert=True)
+        return
+
+    chat_id = callback.message.chat.id
+    character = battle["pending"]
+    battle["rosters"][side][slot] = character
+    battle["pending"] = None
+    await callback.answer(f"{STAT_NAMES[slot]} assigned!")
+    await _close_card_message(bot, battle, f"✅ Assigned to {STAT_ICONS[slot]} <b>{STAT_NAMES[slot]}</b>")
+
+    if len(battle["rosters"][1]) == SLOT_COUNT and len(battle["rosters"][2]) == SLOT_COUNT:
+        battle["state"] = "ready"
+        battle["draw"] = {1: False, 2: False}
+    else:
+        battle["turn"] = 2 if side == 1 else 1
+
+    _arm_battle_timer(bot, chat_id, battle, BATTLE_TURN_SECONDS)
+    await _refresh_board(bot, battle)
+
+
+@router.callback_query(F.data == "dbattle:skip")
+async def dbattle_skip(callback: CallbackQuery, bot: Bot):
+    battle = _get_battle_for(callback)
+    if (
+        not battle or battle["state"] != "drafting"
+        or callback.message.message_id != battle["card_msg_id"]
+        or not battle["pending"]
+    ):
+        await _stale(callback)
+        return
+
+    side = battle["turn"]
+    if callback.from_user.id != _player(battle, side)["id"]:
+        await callback.answer("It's not your turn!", show_alert=True)
+        return
+    if battle["skips"][side] <= 0:
+        await callback.answer("You have no skips left.", show_alert=True)
+        return
+
+    battle["skips"][side] -= 1
+    battle["pending"] = None
+    left = battle["skips"][side]
+    await callback.answer(f"Skipped — {left} left.")
+    await _close_card_message(bot, battle, f"⏭ Skipped ({left} skips left)")
+    _arm_battle_timer(bot, callback.message.chat.id, battle, BATTLE_TURN_SECONDS)
+    await _refresh_board(bot, battle)  # same player pulls again
+
+
+# ---------- draw offer / ready / clash ----------
+
+@router.callback_query(F.data == "dbattle:draw")
+async def dbattle_draw(callback: CallbackQuery, bot: Bot):
+    battle = _get_battle_for(callback)
+    if not battle or battle["state"] != "drafting" or callback.message.message_id != battle["message_id"]:
+        await _stale(callback)
+        return
+
+    side = _side_of(battle, callback.from_user.id)
+    if side is None:
+        await callback.answer("You're not in this battle.", show_alert=True)
+        return
+    if battle["draw"][side]:
+        await callback.answer("You already offered a draw.", show_alert=True)
+        return
+
+    battle["draw"][side] = True
+    chat_id = callback.message.chat.id
+
+    if battle["draw"][1] and battle["draw"][2]:
+        await _close_card_message(bot, battle, "🤝 Draw agreed")
+        _end_battle(chat_id, battle)
+        await _refresh_board(bot, battle, footer="🤝 Both players agreed — the battle ended in a draw.", keyboard=False)
+        await callback.answer("Draw agreed.")
+        return
+
+    await callback.answer("Draw offer sent!")
+    await _refresh_board(bot, battle)
+
+
+@router.callback_query(F.data == "dbattle:ready")
+async def dbattle_ready(callback: CallbackQuery, bot: Bot):
+    battle = _get_battle_for(callback)
+    if not battle or battle["state"] != "ready" or callback.message.message_id != battle["message_id"]:
+        await _stale(callback)
+        return
+
+    side = _side_of(battle, callback.from_user.id)
+    if side is None:
+        await callback.answer("You're not in this battle.", show_alert=True)
+        return
+    if battle["ready"][side]:
+        await callback.answer("You're already ready.", show_alert=True)
+        return
+
+    battle["ready"][side] = True
+    chat_id = callback.message.chat.id
+
+    if not (battle["ready"][1] and battle["ready"][2]):
+        _arm_battle_timer(bot, chat_id, battle, BATTLE_TURN_SECONDS)
+        await callback.answer("You're ready!")
+        await _refresh_board(bot, battle)
+        return
+
+    _end_battle(chat_id, battle)
+    await callback.answer("Clash!")
+    await _refresh_board(bot, battle, footer="Turn : finished ✅", keyboard=False)
+    await bot.send_message(chat_id, resolve_battle(battle))
 
 
 # ---------- /setstats (admin) — set a character's battle stats ----------
