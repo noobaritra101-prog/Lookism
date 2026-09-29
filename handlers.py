@@ -1409,83 +1409,134 @@ def resolve_battle(battle: dict):
 
 # ---------- /guide ----------
 
-GUIDE_PARTS = [
-    (
-        "<b>📖 LOOKISM ROSTER WAR — FULL GUIDE</b>\n"
-        "━━━━━━━━━━━━━━━━━━━\n\n"
-        "<b>What is it?</b>\n"
-        "A 1v1 draft battle started with /dbattle. Both players pull random characters, "
-        "place them into stat slots, then the two rosters clash slot by slot.\n\n"
-        "<b>The 7 stats</b>\n"
-        "Every character has 7 hidden stats, each rated from 1 to 10. Higher is better.\n\n"
-        "• <b>Power</b> — raw strength and hitting force\n"
-        "• <b>Speed</b> — movement, reflexes and attack speed\n"
-        "• <b>Durability</b> — how much punishment they can take\n"
-        "• <b>Technique</b> — fighting skill, style and experience\n"
-        "• <b>Instinct</b> — battle sense, reading the opponent, reacting in the moment\n"
-        "• <b>Willpower</b> — determination, never giving up, pushing past limits\n"
+GUIDE_TITLE = "<b>📖 LOOKISM ROSTER WAR — GUIDE</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
+
+GUIDE_MENU_TEXT = (
+    GUIDE_TITLE
+    + "A 1v1 draft battle started with /dbattle. Pull characters, place them in the right "
+    "slots, then let the two rosters clash.\n\n"
+    "<b>Tap a button below to read a section.</b>"
+)
+
+GUIDE_SECTIONS = {
+    "stats": (
+        "Stats",
+        "<b>📊 THE 7 STATS</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
+        "Every character has 7 stats. Each one is a slot in your roster:\n\n"
+        "• <b>Power</b> — raw strength and hitting force\n\n"
+        "• <b>Speed</b> — movement, reflexes and attack speed\n\n"
+        "• <b>Durability</b> — how much punishment they can take\n\n"
+        "• <b>Technique</b> — fighting skill, style and experience\n\n"
+        "• <b>Instinct</b> — battle sense and reacting in the moment\n\n"
+        "• <b>Willpower</b> — determination and pushing past limits\n\n"
         "• <b>Presence</b> — aura, charisma and intimidation\n\n"
-        "<b>Where do stats come from?</b>\n"
-        "Each character has fixed stats, so the same character always has the same values. "
-        "Rarer characters are stronger overall:\n\n"
-        "⟐ <b>Novice</b> — low stats, mostly 1–5\n"
-        "⟒ <b>Advanced</b> — mid stats, mostly 4–8\n"
-        "✥ <b>Pinnacle</b> — high stats, mostly 5–9\n"
-        "✵ <b>Transcended</b> — top stats, mostly 6–10\n\n"
-        "But a high rarity doesn't mean high in everything. A Pinnacle character can be weak in "
-        "one stat, and a Novice can have one surprisingly good stat. That's where the strategy is."
+        "Every character is stronger in some stats and weaker in others. "
+        "Choose the slot where your pulled character fits best."
     ),
-    (
-        "<b>⚔️ HOW A BATTLE WORKS</b>\n"
-        "━━━━━━━━━━━━━━━━━━━\n\n"
+    "play": (
+        "How to Play",
+        "<b>⚔️ HOW TO PLAY</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
         "<b>1. Challenge</b>\n"
-        "Use /dbattle to challenge someone. They have "
-        f"{BATTLE_CHALLENGE_SECONDS} seconds to Accept or Reject.\n\n"
+        f"Use /dbattle to challenge someone. They have {BATTLE_CHALLENGE_SECONDS} seconds to "
+        "Accept. Either player can Reject.\n\n"
         "<b>2. Draft</b>\n"
         "Players take turns. On your turn:\n"
         "• Tap <b>Pull Character</b> to get a random character\n"
         "• Tap a stat slot to place them there\n"
         f"• Or tap <b>Skip Card</b> to throw the card away (max {BATTLE_MAX_SKIPS} skips each)\n\n"
         f"You have {BATTLE_TURN_SECONDS} seconds per step, or the battle is cancelled. "
-        "A character can only appear once per battle. Once a slot is filled it's locked.\n\n"
+        "A character appears only once per battle, and a filled slot is locked.\n\n"
         "<b>3. Ready</b>\n"
         "When both rosters have all 7 slots filled, both players tap <b>Ready</b>.\n\n"
-        "<b>4. Clash</b>\n"
-        "Each slot compares only <b>that one stat</b> between the two characters sitting in it:\n"
-        "• Higher stat wins the slot → <b>+1 point</b>\n"
-        "• Same stat → <b>+0.5 point each</b>\n\n"
-        "The player with the higher total score wins. If the score is tied, the player with the "
-        "higher total stat points wins. If that's tied too, it's a draw.\n\n"
         "<b>Let's Draw</b> — if both players tap it during the draft, the battle ends in a draw."
     ),
-    (
-        "<b>📌 EXAMPLE</b>\n"
-        "━━━━━━━━━━━━━━━━━━━\n\n"
-        "Say you pull <b>Tom Lee</b>. He is very strong, fast and tough, so you put him in "
-        "<b>Power</b>. Only his Power stat counts there.\n\n"
-        "Next you pull a weak Novice. You skip him and pull again. "
+    "clash": (
+        "Clash & Scoring",
+        "<b>🏆 CLASH & SCORING</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
+        "When both players are ready, each slot is decided on its own. Only that slot's stat "
+        "is compared between the two characters sitting in it:\n\n"
+        "• The stronger one wins the slot → <b>+1 point</b>\n"
+        "• An even matchup → <b>+0.5 point each</b>\n\n"
+        "Every slot is announced in its own message, and then the final result is shown.\n\n"
+        "The player with the higher score wins. If the score is tied, the stronger overall "
+        "roster wins. If even that is equal, it's a draw."
+    ),
+    "example": (
+        "Example",
+        "<b>📌 EXAMPLE</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
+        "You pull <b>Tom Lee</b> and place him in <b>Power</b>.\n\n"
+        "Next you pull a card you don't like, so you skip it and pull again. "
         "You get a technical fighter and place him in <b>Technique</b>.\n\n"
-        "Your opponent does the same, and after 14 pulls both rosters are full. Then the clash begins.\n\n"
-        "Each stat is announced as its own message:\n\n"
+        "Your opponent does the same. After 14 pulls both rosters are full and both players "
+        "tap Ready. Then the clash begins:\n\n"
         "<b>Tom Lee defeated Jason in Power</b>\n\n"
         "<b>Zoe Park defeated Logan Lee in Speed</b>\n\n"
         "<b>Vasco defeated Kouji in Durability</b>\n\n"
         "<b>Kitae Kim and Goo Kim tied in Technique</b>\n\n"
         "…and so on for the other 3 slots.\n\n"
-        "Each win gives a point to that player. Say the final score is <b>4 – 3</b>: you win.\n\n"
-        "<b>💡 Tips</b>\n"
-        "• Put your strongest characters in the stat where they shine\n"
-        "• Don't waste a great card on a stat where they're average\n"
-        "• Save your skips for when you really need them\n"
-        "• Fill the hardest slots early while your options are open"
+        "Each win gives a point to that player. If the final score is <b>4 – 3</b>, you win."
     ),
-]
+    "tips": (
+        "Tips",
+        "<b>💡 TIPS</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
+        "• Put your best characters in the slot where they shine\n\n"
+        "• Don't waste a great card on a slot where they're average\n\n"
+        "• Save your skips for when you really need them\n\n"
+        "• Fill the hardest slots early while your options are open\n\n"
+        "• Watch your opponent's roster and plan around their gaps"
+    ),
+}
+
+
+def guide_menu_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(text=label, callback_data=f"guide:{key}:{user_id}")
+        for key, (label, _) in GUIDE_SECTIONS.items()
+    ]
+    # Two per row; the odd last button takes the full row so nothing looks off-centre
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def guide_section_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Back", callback_data=f"guide:menu:{user_id}")]]
+    )
 
 
 @router.message(Command("guide"))
 async def cmd_guide(message: Message):
-    for part in GUIDE_PARTS:
-        await message.answer(part)
+    if message.from_user is None:
+        return
+    await message.answer(GUIDE_MENU_TEXT, reply_markup=guide_menu_keyboard(message.from_user.id))
+
+
+@router.callback_query(F.data.startswith("guide:"))
+async def guide_navigate(callback: CallbackQuery):
+    try:
+        _, key, owner = callback.data.split(":")
+        owner_id = int(owner)
+    except ValueError:
+        await callback.answer()
+        return
+
+    if callback.from_user.id != owner_id:
+        await callback.answer("Send /guide to open your own guide.", show_alert=True)
+        return
+
+    if key == "menu":
+        text, markup = GUIDE_MENU_TEXT, guide_menu_keyboard(owner_id)
+    elif key in GUIDE_SECTIONS:
+        text, markup = GUIDE_SECTIONS[key][1], guide_section_keyboard(owner_id)
+    else:
+        await callback.answer()
+        return
+
+    try:
+        await callback.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest:
+        pass  # same section tapped again
+    await callback.answer()
 
 
 # ---------- /dbattle ----------
