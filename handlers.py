@@ -1151,8 +1151,7 @@ def _roster_block(battle: dict, side: int) -> str:
     for i, stat in enumerate(STAT_NAMES):
         card = roster.get(i)
         if card:
-            value = get_battle_stats(card)[i]
-            lines.append(f"{stat} ➜ {_short(card['name'])} ({value})")
+            lines.append(f"{stat} ➜ {_short(card['name'])}")
         else:
             lines.append(f"{stat} ➜ —")
     return "\n".join(lines)
@@ -1201,18 +1200,18 @@ def render_battle_card(battle: dict, footer: Optional[str] = None) -> str:
     if pulled:
         current = _player(battle, battle["turn"])
         pulled_block = (
-            f"{_mention(current['id'], current['name'])} pulled <b>{html.escape(pulled['name'])}</b>\n"
-            "━━━━━━━━━━━━━━━━━━━\n"
+            f"{_mention(current['id'], current['name'])} pulled <b>{html.escape(pulled['name'])}</b>\n\n"
+            "━━━━━━━━━━━━━━━━━━━\n\n"
         )
 
     return _bold(
         "<b>LOOKISM ROSTER WAR</b>\n"
-        "━━━━━━━━━━━━━━━━━━━\n"
-        f"User 1 : {_mention(p1['id'], p1['name'])}  ({len(battle['rosters'][1])}/{SLOT_COUNT})\n"
+        "━━━━━━━━━━━━━━━━━━━\n\n"
+        f"User 1 : {_mention(p1['id'], p1['name'])}  ({len(battle['rosters'][1])}/{SLOT_COUNT})\n\n"
         f"{_roster_block(battle, 1)}\n\n"
-        f"User 2 : {_mention(p2['id'], p2['name'])}  ({len(battle['rosters'][2])}/{SLOT_COUNT})\n"
-        f"{_roster_block(battle, 2)}\n"
-        "━━━━━━━━━━━━━━━━━━━\n"
+        f"User 2 : {_mention(p2['id'], p2['name'])}  ({len(battle['rosters'][2])}/{SLOT_COUNT})\n\n"
+        f"{_roster_block(battle, 2)}\n\n"
+        "━━━━━━━━━━━━━━━━━━━\n\n"
         f"{pulled_block}"
         f"{footer}"
     )
@@ -1355,51 +1354,138 @@ async def _battle_timeout(bot: Bot, chat_id: int, battle: dict, seconds: int):
     await _refresh_board(bot, battle, footer=footer, keyboard=False, text=text)
 
 
-def resolve_battle(battle: dict) -> str:
+def resolve_battle(battle: dict):
     """Slot-by-slot clash: each slot compares its own stat. Win = +1, tie = +0.5 each.
-    A tied total is broken by total stat points across the roster."""
+    A tied total is broken by total stat points across the roster.
+    Returns (stat_messages, summary_message) - one message per stat, then the final result."""
     p1, p2 = battle["p1"], battle["p2"]
     r1, r2 = battle["rosters"][1], battle["rosters"][2]
 
     score1 = score2 = 0.0
     total1 = total2 = 0
-    lines = []
+    stat_messages = []
     for i, stat in enumerate(STAT_NAMES):
         c1, c2 = r1[i], r2[i]
         v1, v2 = get_battle_stats(c1)[i], get_battle_stats(c2)[i]
         total1 += v1
         total2 += v2
+        n1, n2 = html.escape(c1["name"]), html.escape(c2["name"])
         if v1 > v2:
             score1 += 1
-            outcome = _short(p1["name"], 12)
+            line = f"{n1} defeated {n2} in {stat}"
+            point = f"Point : {_mention(p1['id'], p1['name'])}"
         elif v2 > v1:
             score2 += 1
-            outcome = _short(p2["name"], 12)
+            line = f"{n2} defeated {n1} in {stat}"
+            point = f"Point : {_mention(p2['id'], p2['name'])}"
         else:
             score1 += 0.5
             score2 += 0.5
-            outcome = "Tie"
-        lines.append(
-            f"<b>{stat}</b>: {_short(c1['name'], 14)} ({v1}) vs "
-            f"{_short(c2['name'], 14)} ({v2}) ➜ {outcome}"
-        )
+            line = f"{n1} and {n2} tied in {stat}"
+            point = "Point : split (0.5 each)"
+        stat_messages.append(_bold(f"{line}\n\n{point}"))
 
     def fmt(x: float) -> str:
         return str(int(x)) if x == int(x) else str(x)
 
-    lines.append(f"\n<b>Score :</b> {fmt(score1)} – {fmt(score2)}")
+    lines = [f"<b>Score :</b> {fmt(score1)} – {fmt(score2)}"]
 
     if score1 != score2:
         champion = p1 if score1 > score2 else p2
         verdict = f"Winner : {_mention(champion['id'], champion['name'])}"
     elif total1 != total2:
         champion = p1 if total1 > total2 else p2
-        lines.append(f"Tiebreak — total stat points: <b>{total1}</b> vs <b>{total2}</b>")
+        lines.append("Tied on score — the stronger overall roster takes it.")
         verdict = f"Winner : {_mention(champion['id'], champion['name'])}"
     else:
         verdict = "It's a draw — both rosters are perfectly matched."
 
-    return _bold("<b>BATTLE RESULT</b>\n━━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines) + "\n\n" + verdict)
+    summary = _bold(
+        "<b>BATTLE RESULT</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
+        + "\n".join(lines) + "\n\n" + verdict
+    )
+    return stat_messages, summary
+
+
+# ---------- /guide ----------
+
+GUIDE_PARTS = [
+    (
+        "<b>📖 LOOKISM ROSTER WAR — FULL GUIDE</b>\n"
+        "━━━━━━━━━━━━━━━━━━━\n\n"
+        "<b>What is it?</b>\n"
+        "A 1v1 draft battle started with /dbattle. Both players pull random characters, "
+        "place them into stat slots, then the two rosters clash slot by slot.\n\n"
+        "<b>The 7 stats</b>\n"
+        "Every character has 7 hidden stats, each rated from 1 to 10. Higher is better.\n\n"
+        "• <b>Power</b> — raw strength and hitting force\n"
+        "• <b>Speed</b> — movement, reflexes and attack speed\n"
+        "• <b>Durability</b> — how much punishment they can take\n"
+        "• <b>Technique</b> — fighting skill, style and experience\n"
+        "• <b>Instinct</b> — battle sense, reading the opponent, reacting in the moment\n"
+        "• <b>Willpower</b> — determination, never giving up, pushing past limits\n"
+        "• <b>Presence</b> — aura, charisma and intimidation\n\n"
+        "<b>Where do stats come from?</b>\n"
+        "Each character has fixed stats, so the same character always has the same values. "
+        "Rarer characters are stronger overall:\n\n"
+        "⟐ <b>Novice</b> — low stats, mostly 1–5\n"
+        "⟒ <b>Advanced</b> — mid stats, mostly 4–8\n"
+        "✥ <b>Pinnacle</b> — high stats, mostly 5–9\n"
+        "✵ <b>Transcended</b> — top stats, mostly 6–10\n\n"
+        "But a high rarity doesn't mean high in everything. A Pinnacle character can be weak in "
+        "one stat, and a Novice can have one surprisingly good stat. That's where the strategy is."
+    ),
+    (
+        "<b>⚔️ HOW A BATTLE WORKS</b>\n"
+        "━━━━━━━━━━━━━━━━━━━\n\n"
+        "<b>1. Challenge</b>\n"
+        "Use /dbattle to challenge someone. They have "
+        f"{BATTLE_CHALLENGE_SECONDS} seconds to Accept or Reject.\n\n"
+        "<b>2. Draft</b>\n"
+        "Players take turns. On your turn:\n"
+        "• Tap <b>Pull Character</b> to get a random character\n"
+        "• Tap a stat slot to place them there\n"
+        f"• Or tap <b>Skip Card</b> to throw the card away (max {BATTLE_MAX_SKIPS} skips each)\n\n"
+        f"You have {BATTLE_TURN_SECONDS} seconds per step, or the battle is cancelled. "
+        "A character can only appear once per battle. Once a slot is filled it's locked.\n\n"
+        "<b>3. Ready</b>\n"
+        "When both rosters have all 7 slots filled, both players tap <b>Ready</b>.\n\n"
+        "<b>4. Clash</b>\n"
+        "Each slot compares only <b>that one stat</b> between the two characters sitting in it:\n"
+        "• Higher stat wins the slot → <b>+1 point</b>\n"
+        "• Same stat → <b>+0.5 point each</b>\n\n"
+        "The player with the higher total score wins. If the score is tied, the player with the "
+        "higher total stat points wins. If that's tied too, it's a draw.\n\n"
+        "<b>Let's Draw</b> — if both players tap it during the draft, the battle ends in a draw."
+    ),
+    (
+        "<b>📌 EXAMPLE</b>\n"
+        "━━━━━━━━━━━━━━━━━━━\n\n"
+        "Say you pull <b>Tom Lee</b>. He is very strong, fast and tough, so you put him in "
+        "<b>Power</b>. Only his Power stat counts there.\n\n"
+        "Next you pull a weak Novice. You skip him and pull again. "
+        "You get a technical fighter and place him in <b>Technique</b>.\n\n"
+        "Your opponent does the same, and after 14 pulls both rosters are full. Then the clash begins.\n\n"
+        "Each stat is announced as its own message:\n\n"
+        "<b>Tom Lee defeated Jason in Power</b>\n\n"
+        "<b>Zoe Park defeated Logan Lee in Speed</b>\n\n"
+        "<b>Vasco defeated Kouji in Durability</b>\n\n"
+        "<b>Kitae Kim and Goo Kim tied in Technique</b>\n\n"
+        "…and so on for the other 3 slots.\n\n"
+        "Each win gives a point to that player. Say the final score is <b>4 – 3</b>: you win.\n\n"
+        "<b>💡 Tips</b>\n"
+        "• Put your strongest characters in the stat where they shine\n"
+        "• Don't waste a great card on a stat where they're average\n"
+        "• Save your skips for when you really need them\n"
+        "• Fill the hardest slots early while your options are open"
+    ),
+]
+
+
+@router.message(Command("guide"))
+async def cmd_guide(message: Message):
+    for part in GUIDE_PARTS:
+        await message.answer(part)
 
 
 # ---------- /dbattle ----------
@@ -1695,7 +1781,17 @@ async def dbattle_ready(callback: CallbackQuery, bot: Bot):
 
     _end_battle(chat_id, battle)
     await callback.answer("Clash!")
-    # The result replaces the board in the same message
-    result = resolve_battle(battle)
-    if not await _refresh_board(bot, battle, keyboard=False, text=result):
-        await bot.send_message(chat_id, result)  # only if the battle message can't be edited
+
+    stat_messages, summary = resolve_battle(battle)
+
+    # The battle message turns into the clash header, then each stat is its own message
+    header = _bold("<b>LOOKISM ROSTER WAR</b>\n━━━━━━━━━━━━━━━━━━━\n\nBoth rosters are ready — the clash begins!")
+    if not await _refresh_board(bot, battle, keyboard=False, text=header):
+        await bot.send_message(chat_id, header)  # only if the battle message can't be edited
+
+    for msg in stat_messages:
+        await asyncio.sleep(1.5)
+        await bot.send_message(chat_id, msg)
+
+    await asyncio.sleep(1.5)
+    await bot.send_message(chat_id, summary)
