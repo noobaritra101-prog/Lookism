@@ -139,8 +139,8 @@ CHAR_STATS = {
     "LKM63": (10, 9, 9, 10, 10, 10, 10),  # Shingen Yamazaki
     "LKM65": (9, 9, 8, 9, 8, 8, 8),  # Manager kim
     "LKM66": (7, 9, 7, 10, 10, 8, 8),  # Sophia Alexander
-    "LKM79": (9, 9, 10, 9, 8, 8, 7),  # Doo Lee
-    "LKM80": (6, 9, 7, 10, 9, 10, 10),  # Yenna Jang
+    "LKM79": (10, 10, 10, 10, 10, 10, 10),  # Doo Lee (troll OP)
+    "LKM80": (10, 10, 10, 10, 10, 10, 10),  # Yenna Jang (troll OP)
     "LKM99": (9, 9, 7, 9, 9, 10, 10),  # Miss Kim
 }
 
