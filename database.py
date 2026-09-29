@@ -67,6 +67,8 @@ async def init_db():
             await db.execute("ALTER TABLE characters ADD COLUMN uploaded_by_name TEXT")
         if "rarity" not in char_columns:
             await db.execute("ALTER TABLE characters ADD COLUMN rarity TEXT")
+        if "stats" not in char_columns:
+            await db.execute("ALTER TABLE characters ADD COLUMN stats TEXT")
 
         # migrate old rarity shorthand codes to the new ones
         await db.execute("UPDATE characters SET rarity = 'N' WHERE rarity = 'C'")
@@ -309,3 +311,11 @@ async def add_guess_win(user_id: int):
         # keep the table small: drop rows older than today
         await db.execute("DELETE FROM guess_wins WHERE day < ?", (_today(),))
         await db.commit()
+
+
+async def set_character_stats(char_id: str, stats_csv: str):
+    """stats_csv: seven comma-separated values 0-3 (Power..Presence) used by /dbattle."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE characters SET stats = ? WHERE char_id = ?", (stats_csv, char_id))
+        await db.commit()
+             
