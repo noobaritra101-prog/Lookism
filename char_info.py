@@ -1,7 +1,7 @@
 """
 char_info.py — battle stats for every character, used by /dbattle.
 
-Stat order (each value 1-10, shown as a number in the card):
+Stat order (each value 1-10, hidden from players - used only for the clash):
     (Power, Speed, Durability, Technique, Instinct, Willpower, Presence)
 
 Key = character ID in the database. To change a character, edit its tuple.
