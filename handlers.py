@@ -1594,15 +1594,18 @@ async def dbattle_reject(callback: CallbackQuery, bot: Bot):
     if not battle or battle["state"] != "pending":
         await callback.answer("This challenge is no longer active.", show_alert=True)
         return
-    if callback.from_user.id != battle["p2"]["id"]:
-        await callback.answer("Only the challenged player can answer.", show_alert=True)
+    # Both the challenger and the challenged player can reject
+    rejecter = callback.from_user.id
+    if rejecter not in (battle["p1"]["id"], battle["p2"]["id"]):
+        await callback.answer("Only the players in this challenge can reject.", show_alert=True)
         return
+    who = battle["p1"] if rejecter == battle["p1"]["id"] else battle["p2"]
 
     chat_id = callback.message.chat.id
     _end_battle(chat_id, battle)
     await _refresh_board(
         bot, battle, keyboard=False,
-        text=challenge_text(battle, footer=f"{_mention(battle['p2']['id'], battle['p2']['name'])} rejected the challenge."),
+        text=challenge_text(battle, footer=f"{_mention(who['id'], who['name'])} rejected the challenge."),
     )
     await callback.answer()
 
