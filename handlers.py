@@ -1,6 +1,7 @@
 import asyncio
 import difflib
 import html
+import random
 import re
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -19,6 +20,7 @@ from aiogram.types import (
     FSInputFile,
 )
 
+import char_info
 import config as _config
 import database as db
 from config import (
@@ -1070,3 +1072,363 @@ async def on_guess_message(message: Message, bot: Bot):
         f"<i>Daily wins: {wins_today + 1}/{GUESS_DAILY_WIN_LIMIT}</i>",
         reply_markup=guess_post_keyboard(game["url"]),
     )
+
+
+# ---------- /dbattle — Lookism Roster War ----------
+
+BATTLE_CHALLENGE_SECONDS = getattr(_config, "BATTLE_CHALLENGE_SECONDS", 60)   # accept/reject window
+BATTLE_TURN_SECONDS = getattr(_config, "BATTLE_TURN_SECONDS", 45)             # time to pull on your turn
+
+STAT_NAMES = ["Power", "Speed", "Durability", "Technique", "Instinct", "Willpower", "Presence"]
+
+ACTIVE_BATTLES: dict = {}     # chat_id -> battle dict (one per chat)
+_battle_users: set = set()    # user ids currently in a battle (pending or running)
+
+
+def _mention(user_id: int, name: str) -> str:
+    return f'<a href="tg://user?id={user_id}">{html.escape(name)}</a>'
+
+
+def get_battle_stats(character) -> list:
+    """Seven values 0-3: /setstats override, else char_info.py, else a fixed rarity-based roll."""
+    raw = character["stats"] if "stats" in character.keys() else None
+    if raw:
+        try:
+            values = [int(x) for x in raw.split(",")]
+            if len(values) == 7:
+                return [max(0, min(3, v)) for v in values]
+        except ValueError:
+            pass
+
+    listed = char_info.get_char_stats(character["char_id"])  # stats from char_info.py
+    if listed:
+        return [max(0, min(3, v)) for v in listed]
+
+    codes = list(RARITIES.keys())  # assumed ordered lowest -> highest rarity
+    rank = codes.index(character["rarity"]) if character["rarity"] in codes else 0
+    tier = rank / (len(codes) - 1) if len(codes) > 1 else 0.5
+    base = 0.6 + 1.8 * tier
+    rng = random.Random(character["char_id"])  # same character = same stats every time
+    return [max(1, min(3, round(base + rng.uniform(-0.9, 0.9)))) for _ in range(7)]
+
+
+def _bar(value: Optional[int]) -> str:
+    value = value or 0
+    return "●" * value + "○" * (3 - value)
+
+
+def _stat_block(stats: Optional[list]) -> str:
+    stats = stats or [None] * 7
+    return "\n".join(f"⦿  {n:<14} ➜  {_bar(v)}" for n, v in zip(STAT_NAMES, stats))
+
+
+def render_battle_card(battle: dict, footer: Optional[str] = None) -> str:
+    p1, p2 = battle["p1"], battle["p2"]
+    pulls = battle["pulls"]
+
+    def stats_of(i):
+        return get_battle_stats(pulls[i]) if pulls[i] else None
+
+    if pulls[1] and pulls[2]:
+        pulled = f"{html.escape(pulls[1]['name'])} vs {html.escape(pulls[2]['name'])}"
+    elif pulls[1]:
+        pulled = f"{html.escape(pulls[1]['name'])} vs ?"
+    else:
+        pulled = "—"
+
+    current = battle["p1"] if battle["turn"] == 1 else battle["p2"]
+    turn_line = footer or f"Turn : {_mention(current['id'], current['name'])}"
+
+    return (
+        "<b>LOOKISM ROSTER WAR</b>\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        f"User 1 : {_mention(p1['id'], p1['name'])}\n{_stat_block(stats_of(1))}\n\n"
+        f"User 2 : {_mention(p2['id'], p2['name'])}\n{_stat_block(stats_of(2))}\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        f"{turn_line}\n"
+        f"Pulled : {pulled}"
+    )
+
+
+def battle_challenge_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Accept", callback_data="dbattle:accept"),
+            InlineKeyboardButton(text="❌ Reject", callback_data="dbattle:reject"),
+        ]]
+    )
+
+
+def battle_pull_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="🎴 Pull Character", callback_data="dbattle:pull")]]
+    )
+
+
+def _end_battle(chat_id: int, battle: dict):
+    if ACTIVE_BATTLES.get(chat_id) is battle:
+        ACTIVE_BATTLES.pop(chat_id, None)
+    _battle_users.discard(battle["p1"]["id"])
+    _battle_users.discard(battle["p2"]["id"])
+    task = battle.get("task")
+    if task and task is not asyncio.current_task():
+        task.cancel()
+
+
+def _arm_battle_timer(bot: Bot, chat_id: int, battle: dict, seconds: int):
+    task = battle.get("task")
+    if task:
+        task.cancel()
+    battle["task"] = asyncio.create_task(_battle_timeout(bot, chat_id, battle, seconds))
+
+
+async def _battle_timeout(bot: Bot, chat_id: int, battle: dict, seconds: int):
+    try:
+        await asyncio.sleep(seconds)
+    except asyncio.CancelledError:
+        return
+    if ACTIVE_BATTLES.get(chat_id) is not battle:
+        return
+
+    if battle["state"] == "pending":
+        footer = "⌛ Challenge expired — no answer."
+    else:
+        idle = battle["p1"] if battle["turn"] == 1 else battle["p2"]
+        footer = f"⏰ Battle cancelled — {html.escape(idle['name'])} didn't pull in time."
+
+    _end_battle(chat_id, battle)
+    try:
+        await bot.edit_message_text(
+            chat_id=chat_id,
+            message_id=battle["message_id"],
+            text=render_battle_card(battle, footer=footer),
+            reply_markup=None,
+        )
+    except Exception:
+        pass
+
+
+def resolve_battle(battle: dict):
+    """Damage (Power+Technique), Tempo (Speed+Instinct), Endurance (Durability+Willpower);
+    most categories wins, Presence breaks a tie."""
+    a = get_battle_stats(battle["pulls"][1])
+    b = get_battle_stats(battle["pulls"][2])
+    p1, p2 = battle["p1"], battle["p2"]
+
+    categories = [
+        ("⚔️ Damage", "Power + Technique", a[0] + a[3], b[0] + b[3]),
+        ("💨 Tempo", "Speed + Instinct", a[1] + a[4], b[1] + b[4]),
+        ("🛡 Endurance", "Durability + Willpower", a[2] + a[5], b[2] + b[5]),
+    ]
+
+    points1 = points2 = 0
+    lines = []
+    for label, formula, x, y in categories:
+        if x > y:
+            points1 += 1
+            winner = html.escape(p1["name"])
+        elif y > x:
+            points2 += 1
+            winner = html.escape(p2["name"])
+        else:
+            winner = "Draw"
+        lines.append(f"{label} ({formula}): <b>{x}</b> vs <b>{y}</b> ➜ {winner}")
+
+    if points1 != points2:
+        champion = p1 if points1 > points2 else p2
+        verdict = f"🏆 Winner : {_mention(champion['id'], champion['name'])}"
+    elif a[6] != b[6]:
+        champion = p1 if a[6] > b[6] else p2
+        lines.append(f"👑 Presence tiebreak: <b>{a[6]}</b> vs <b>{b[6]}</b>")
+        verdict = f"🏆 Winner : {_mention(champion['id'], champion['name'])}"
+    else:
+        verdict = "🤝 It's a draw — both fighters are still standing."
+
+    return "<b>⚔️ BATTLE RESULT</b>\n━━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines) + "\n\n" + verdict
+
+
+@router.message(Command("dbattle"))
+async def cmd_dbattle(message: Message, bot: Bot):
+    if message.from_user is None:
+        return
+    if message.chat.type == "private":
+        await message.reply("Use /dbattle in a group, replying to the person you want to challenge.")
+        return
+
+    target = message.reply_to_message.from_user if message.reply_to_message else None
+    if target is None or target.is_bot:
+        await message.reply("Reply to a player's message with /dbattle to challenge them.")
+        return
+    if target.id == message.from_user.id:
+        await message.reply("You can't challenge yourself.")
+        return
+
+    chat_id = message.chat.id
+    if chat_id in ACTIVE_BATTLES:
+        await message.reply("⚠️ A battle is already running in this chat. Wait for it to finish.")
+        return
+    if message.from_user.id in _battle_users or target.id in _battle_users:
+        await message.reply("⚠️ One of you is already in a battle.")
+        return
+
+    battle = {
+        "state": "pending",
+        "p1": {"id": message.from_user.id, "name": message.from_user.full_name},
+        "p2": {"id": target.id, "name": target.full_name},
+        "turn": 1,
+        "pulls": {1: None, 2: None},
+        "message_id": None,
+        "busy": False,
+        "task": None,
+    }
+    # register right away (no await before this) so two /dbattle can't both start
+    ACTIVE_BATTLES[chat_id] = battle
+    _battle_users.update({battle["p1"]["id"], battle["p2"]["id"]})
+
+    try:
+        sent = await message.answer(
+            render_battle_card(
+                battle,
+                footer=f"{_mention(battle['p2']['id'], battle['p2']['name'])}, "
+                       f"{_mention(battle['p1']['id'], battle['p1']['name'])} challenged you!",
+            ),
+            reply_markup=battle_challenge_keyboard(),
+        )
+    except Exception:
+        _end_battle(chat_id, battle)
+        raise
+
+    battle["message_id"] = sent.message_id
+    _arm_battle_timer(bot, chat_id, battle, BATTLE_CHALLENGE_SECONDS)
+
+
+def _get_battle_for(callback: CallbackQuery):
+    battle = ACTIVE_BATTLES.get(callback.message.chat.id)
+    if battle and battle["message_id"] == callback.message.message_id:
+        return battle
+    return None
+
+
+@router.callback_query(F.data == "dbattle:accept")
+async def dbattle_accept(callback: CallbackQuery, bot: Bot):
+    battle = _get_battle_for(callback)
+    if not battle or battle["state"] != "pending":
+        await callback.answer("This challenge is no longer active.", show_alert=True)
+        return
+    if callback.from_user.id != battle["p2"]["id"]:
+        await callback.answer("Only the challenged player can answer.", show_alert=True)
+        return
+
+    battle["state"] = "drafting"
+    battle["turn"] = random.choice([1, 2])
+    _arm_battle_timer(bot, callback.message.chat.id, battle, BATTLE_TURN_SECONDS)
+    await callback.message.edit_text(render_battle_card(battle), reply_markup=battle_pull_keyboard())
+    await callback.answer("Challenge accepted!")
+
+
+@router.callback_query(F.data == "dbattle:reject")
+async def dbattle_reject(callback: CallbackQuery):
+    battle = _get_battle_for(callback)
+    if not battle or battle["state"] != "pending":
+        await callback.answer("This challenge is no longer active.", show_alert=True)
+        return
+    if callback.from_user.id != battle["p2"]["id"]:
+        await callback.answer("Only the challenged player can answer.", show_alert=True)
+        return
+
+    _end_battle(callback.message.chat.id, battle)
+    await callback.message.edit_text(
+        render_battle_card(battle, footer="❌ Challenge rejected."), reply_markup=None
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "dbattle:pull")
+async def dbattle_pull(callback: CallbackQuery, bot: Bot):
+    chat_id = callback.message.chat.id
+    battle = _get_battle_for(callback)
+    if not battle or battle["state"] != "drafting":
+        await callback.answer("This battle is no longer active.", show_alert=True)
+        return
+
+    turn = battle["turn"]
+    player = battle["p1"] if turn == 1 else battle["p2"]
+    if callback.from_user.id != player["id"]:
+        await callback.answer("It's not your turn!", show_alert=True)
+        return
+    if battle["busy"]:
+        await callback.answer()
+        return
+
+    battle["busy"] = True
+    try:
+        character = None
+        taken = battle["pulls"][1]["char_id"] if battle["pulls"][1] else None
+        for _ in range(5):  # both players never get the same character
+            character = await db.get_random_character()
+            if not character or character["char_id"] != taken:
+                break
+        if not character:
+            await callback.answer("No characters in the database yet.", show_alert=True)
+            return
+
+        if ACTIVE_BATTLES.get(chat_id) is not battle:  # ended while we were fetching
+            await callback.answer()
+            return
+
+        battle["pulls"][turn] = character
+        rarity_display = RARITIES.get(character["rarity"], character["rarity"] or "—")
+        try:
+            await bot.send_photo(
+                chat_id,
+                photo=character["file_id"],
+                caption=(
+                    f"🎴 {_mention(player['id'], player['name'])} pulled "
+                    f"<b>{html.escape(character['name'])}</b>\nRarity : {rarity_display}"
+                ),
+            )
+        except Exception:
+            pass
+
+        if turn == 1:
+            battle["turn"] = 2
+            _arm_battle_timer(bot, chat_id, battle, BATTLE_TURN_SECONDS)
+            await callback.message.edit_text(render_battle_card(battle), reply_markup=battle_pull_keyboard())
+            await callback.answer()
+        else:
+            _end_battle(chat_id, battle)
+            await callback.message.edit_text(
+                render_battle_card(battle, footer="Turn : finished ✅"), reply_markup=None
+            )
+            await bot.send_message(chat_id, resolve_battle(battle))
+            await callback.answer()
+    finally:
+        battle["busy"] = False
+
+
+# ---------- /setstats (admin) — set a character's battle stats ----------
+
+@router.message(Command("setstats"))
+async def cmd_setstats(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+
+    parts = (message.text or "").split()[1:]
+    usage = (
+        "Usage: <code>/setstats &lt;ID&gt; P S D T I W Pr</code>\n"
+        "Seven values from 0 to 3, in order: " + ", ".join(STAT_NAMES) + ".\n"
+        "Example: <code>/setstats ABC12 3 2 3 3 3 3 3</code>"
+    )
+    if len(parts) != 8 or not all(x.isdigit() and 0 <= int(x) <= 3 for x in parts[1:]):
+        await message.reply(usage)
+        return
+
+    char_id = parts[0].upper()
+    character = await db.get_character(char_id)
+    if not character:
+        await message.reply(f"No character found with ID <b>{char_id}</b>.")
+        return
+
+    values = [int(x) for x in parts[1:]]
+    await db.set_character_stats(char_id, ",".join(str(v) for v in values))
+    await message.reply(f"✅ Stats saved for <b>{html.escape(character['name'])}</b>\n\n{_stat_block(values)}")
