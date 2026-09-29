@@ -1109,22 +1109,17 @@ def _mention(user_id: int, name: str) -> str:
 
 
 def get_battle_stats(character) -> list:
-    """Seven values 0-3: from char_info.py, else a fixed rarity-based roll."""
+    """Seven values 1-10: from char_info.py, else a fixed rarity-based roll."""
     listed = char_info.get_char_stats(character["char_id"])  # stats from char_info.py
     if listed:
-        return [max(0, min(3, v)) for v in listed]
+        return [max(1, min(10, v)) for v in listed]
 
     codes = list(RARITIES.keys())  # assumed ordered lowest -> highest rarity
     rank = codes.index(character["rarity"]) if character["rarity"] in codes else 0
     tier = rank / (len(codes) - 1) if len(codes) > 1 else 0.5
-    base = 0.6 + 1.8 * tier
+    base = 2.0 + 5.0 * tier   # 2 (lowest rarity) .. 7 (highest)
     rng = random.Random(character["char_id"])  # same character = same stats every time
-    return [max(1, min(3, round(base + rng.uniform(-0.9, 0.9)))) for _ in range(7)]
-
-
-def _bar(value: Optional[int]) -> str:
-    value = value or 0
-    return "●" * value + "○" * (3 - value)
+    return [max(1, min(10, round(base + rng.uniform(-2, 2)))) for _ in range(7)]
 
 
 def _side_of(battle: dict, user_id: int) -> Optional[int]:
@@ -1157,17 +1152,22 @@ def _roster_block(battle: dict, side: int) -> str:
         card = roster.get(i)
         if card:
             value = get_battle_stats(card)[i]
-            lines.append(f"{stat} ➜ {_short(card['name'])} {_bar(value)}")
+            lines.append(f"{stat} ➜ {_short(card['name'])} ({value})")
         else:
             lines.append(f"{stat} ➜ —")
     return "\n".join(lines)
+
+
+def _bold(text: str) -> str:
+    """Wraps a whole caption in bold (inner <b> tags removed so they don't nest)."""
+    return "<b>" + text.replace("<b>", "").replace("</b>", "") + "</b>"
 
 
 def challenge_text(battle: dict, footer: Optional[str] = None) -> str:
     p1, p2 = battle["p1"], battle["p2"]
     if footer is None:
         footer = f"{_mention(p2['id'], p2['name'])} what you wanna do ?"
-    return (
+    return _bold(
         f"{_mention(p1['id'], p1['name'])} challenged you in a draft Battle !\n\n"
         f"{footer}"
     )
@@ -1205,7 +1205,7 @@ def render_battle_card(battle: dict, footer: Optional[str] = None) -> str:
             "━━━━━━━━━━━━━━━━━━━\n"
         )
 
-    return (
+    return _bold(
         "<b>LOOKISM ROSTER WAR</b>\n"
         "━━━━━━━━━━━━━━━━━━━\n"
         f"User 1 : {_mention(p1['id'], p1['name'])}  ({len(battle['rosters'][1])}/{SLOT_COUNT})\n"
@@ -1288,7 +1288,7 @@ async def _refresh_board(
                 await bot.edit_message_media(
                     chat_id=battle["chat_id"],
                     message_id=battle["message_id"],
-                    media=InputMediaPhoto(media=image, caption=text),
+                    media=InputMediaPhoto(media=image, caption=text, show_caption_above_media=True),
                     reply_markup=markup,
                 )
                 battle["shown_image"] = image
@@ -1297,6 +1297,7 @@ async def _refresh_board(
                     chat_id=battle["chat_id"],
                     message_id=battle["message_id"],
                     caption=text,
+                    show_caption_above_media=True,
                     reply_markup=markup,
                 )
         else:
@@ -1398,7 +1399,7 @@ def resolve_battle(battle: dict) -> str:
     else:
         verdict = "It's a draw — both rosters are perfectly matched."
 
-    return "<b>BATTLE RESULT</b>\n━━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines) + "\n\n" + verdict
+    return _bold("<b>BATTLE RESULT</b>\n━━━━━━━━━━━━━━━━━━━\n" + "\n".join(lines) + "\n\n" + verdict)
 
 
 # ---------- /dbattle ----------
@@ -1454,7 +1455,8 @@ async def cmd_dbattle(message: Message, bot: Bot):
         text = challenge_text(battle)
         if image:
             sent = await message.answer_photo(
-                photo=image, caption=text, reply_markup=battle_challenge_keyboard()
+                photo=image, caption=text, reply_markup=battle_challenge_keyboard(),
+                show_caption_above_media=True,
             )
             battle["base_image"] = image
             battle["shown_image"] = image
