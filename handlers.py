@@ -1084,8 +1084,8 @@ async def on_guess_message(message: Message, bot: Bot):
 # image becomes the pulled character), assign/skip, ready check and the final
 # result all edit that same message.
 # Draft: players alternate turns. On your turn you pull a random character,
-# then assign it to one of your 7 open slots (Power, Speed, Durability,
-# Technique, Instinct, Willpower, Presence) or skip it (max 2 skips each).
+# then assign it to one of your 7 open slots (Power, Speed, Defense,
+# Skill, Sense, Will, Aura) or skip it (max 2 skips each).
 # Clash: each slot compares that one stat between the two characters sitting
 # in it. Higher stat wins the slot (+1), a tie splits it (+0.5 each).
 # Highest total wins; a tied score is broken by total stat points.
@@ -1094,7 +1094,7 @@ BATTLE_CHALLENGE_SECONDS = getattr(_config, "BATTLE_CHALLENGE_SECONDS", 60)   # 
 BATTLE_TURN_SECONDS = getattr(_config, "BATTLE_TURN_SECONDS", 90)             # time per draft/ready step
 BATTLE_MAX_SKIPS = 2
 
-STAT_NAMES = ["Power", "Speed", "Durability", "Technique", "Instinct", "Willpower", "Presence"]
+STAT_NAMES = ["Power", "Speed", "Defense", "Skill", "Sense", "Will", "Aura"]
 SLOT_COUNT = len(STAT_NAMES)
 
 # Image key managed with /upload (see VALID_UPLOAD_KEYS)
@@ -1425,11 +1425,11 @@ GUIDE_SECTIONS = {
         "Every character has 7 stats. Each one is a slot in your roster:\n\n"
         "• <b>Power</b> — raw strength and hitting force\n\n"
         "• <b>Speed</b> — movement, reflexes and attack speed\n\n"
-        "• <b>Durability</b> — how much punishment they can take\n\n"
-        "• <b>Technique</b> — fighting skill, style and experience\n\n"
-        "• <b>Instinct</b> — battle sense and reacting in the moment\n\n"
-        "• <b>Willpower</b> — determination and pushing past limits\n\n"
-        "• <b>Presence</b> — aura, charisma and intimidation\n\n"
+        "• <b>Defense</b> — how much punishment they can take\n\n"
+        "• <b>Skill</b> — fighting technique, style and experience\n\n"
+        "• <b>Sense</b> — battle instinct and reacting in the moment\n\n"
+        "• <b>Will</b> — determination and pushing past limits\n\n"
+        "• <b>Aura</b> — presence, charisma and intimidation\n\n"
         "Every character is stronger in some stats and weaker in others. "
         "Choose the slot where your pulled character fits best."
     ),
@@ -1466,13 +1466,13 @@ GUIDE_SECTIONS = {
         "<b>📌 EXAMPLE</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
         "You pull <b>Tom Lee</b> and place him in <b>Power</b>.\n\n"
         "Next you pull a card you don't like, so you skip it and pull again. "
-        "You get a technical fighter and place him in <b>Technique</b>.\n\n"
+        "You get a technical fighter and place him in <b>Skill</b>.\n\n"
         "Your opponent does the same. After 14 pulls both rosters are full and both players "
         "tap Ready. Then the clash begins:\n\n"
         "<b>Tom Lee defeated Jason in Power</b>\n\n"
         "<b>Zoe Park defeated Logan Lee in Speed</b>\n\n"
-        "<b>Vasco defeated Kouji in Durability</b>\n\n"
-        "<b>Kitae Kim and Goo Kim tied in Technique</b>\n\n"
+        "<b>Vasco defeated Kouji in Defense</b>\n\n"
+        "<b>Kitae Kim and Goo Kim tied in Skill</b>\n\n"
         "…and so on for the other 3 slots.\n\n"
         "Each win gives a point to that player. If the final score is <b>4 – 3</b>, you win."
     ),
