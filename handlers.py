@@ -1,7 +1,7 @@
 import asyncio
+import difflib
 import html
 import re
-import time
 from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Optional
@@ -868,11 +868,11 @@ async def cmd_backup(message: Message, bot: Bot):
 # Tweak any of these by adding the same name to config.py
 GUESS_REWARD = getattr(_config, "GUESS_REWARD", 10)                                # wons for a win
 GUESS_TIMEOUT_SECONDS = getattr(_config, "GUESS_TIMEOUT_SECONDS", 60)              # auto-end after
-GUESS_START_COOLDOWN_SECONDS = getattr(_config, "GUESS_START_COOLDOWN_SECONDS", 120)  # per-user, between /guess
-GUESS_DAILY_WIN_LIMIT = getattr(_config, "GUESS_DAILY_WIN_LIMIT", 10)              # max rewarded wins per user/day
+GUESS_REMINDER_SECONDS = getattr(_config, "GUESS_REMINDER_SECONDS", 30)            # "time left" reminder
+GUESS_DAILY_WIN_LIMIT = getattr(_config, "GUESS_DAILY_WIN_LIMIT", 100)             # max rewarded wins per user/day
+GUESS_FUZZY_THRESHOLD = getattr(_config, "GUESS_FUZZY_THRESHOLD", 0.70)            # similarity needed to count
 
 ACTIVE_GUESSES: dict = {}          # chat_id -> game dict (one active game per chat)
-_last_guess_start: dict = {}       # user_id -> monotonic time of their last /guess
 _guess_chat_locks = defaultdict(asyncio.Lock)
 
 
@@ -882,14 +882,21 @@ def _normalize(text: str) -> str:
 
 
 def _is_correct_guess(guess: str, name: str) -> bool:
-    """Full name, or any single word of the name (3+ letters), e.g. 'daniel park' or 'daniel'."""
+    """Full name or any single word of it (3+ letters), allowing typos (>= 70% similar)."""
     g = _normalize(guess)
     if not g:
         return False
     n = _normalize(name)
     if g == n:
         return True
-    return any(len(word) >= 3 and g == word for word in n.split())
+
+    candidates = [n] + [word for word in n.split() if len(word) >= 3]
+    for candidate in candidates:
+        if g == candidate:
+            return True
+        if difflib.SequenceMatcher(None, g, candidate).ratio() >= GUESS_FUZZY_THRESHOLD:
+            return True
+    return False
 
 
 def guess_post_keyboard(url: Optional[str]) -> Optional[InlineKeyboardMarkup]:
@@ -902,7 +909,21 @@ def guess_post_keyboard(url: Optional[str]) -> Optional[InlineKeyboardMarkup]:
 
 async def _guess_timeout(bot: Bot, chat_id: int, game: dict):
     try:
-        await asyncio.sleep(GUESS_TIMEOUT_SECONDS)
+        if GUESS_TIMEOUT_SECONDS > GUESS_REMINDER_SECONDS:
+            await asyncio.sleep(GUESS_TIMEOUT_SECONDS - GUESS_REMINDER_SECONDS)
+            if ACTIVE_GUESSES.get(chat_id) is not game:
+                return
+            try:
+                await bot.send_message(
+                    chat_id,
+                    f"⏳ <b>{GUESS_REMINDER_SECONDS} seconds left!</b> Who is this character?",
+                    reply_markup=guess_post_keyboard(game["url"]),
+                )
+            except Exception:
+                pass
+            await asyncio.sleep(GUESS_REMINDER_SECONDS)
+        else:
+            await asyncio.sleep(GUESS_TIMEOUT_SECONDS)
     except asyncio.CancelledError:
         return
 
@@ -956,13 +977,6 @@ async def cmd_guess(message: Message, bot: Bot):
             )
             return
 
-        # 3) per-user cooldown
-        elapsed = time.monotonic() - _last_guess_start.get(user_id, -1e9)
-        if elapsed < GUESS_START_COOLDOWN_SECONDS:
-            remaining = int(GUESS_START_COOLDOWN_SECONDS - elapsed) + 1
-            await message.reply(f"⏳ Slow down! You can start another guess in <b>{remaining}s</b>.")
-            return
-
         character = await db.get_random_character()
         if not character:
             await message.reply("No characters in the database yet.")
@@ -989,7 +1003,6 @@ async def cmd_guess(message: Message, bot: Bot):
             "notified": set(),
         }
         ACTIVE_GUESSES[chat_id] = game
-        _last_guess_start[user_id] = time.monotonic()
         game["task"] = asyncio.create_task(_guess_timeout(bot, chat_id, game))
 
 
