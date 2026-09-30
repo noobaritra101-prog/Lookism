@@ -958,6 +958,12 @@ async def _guess_timeout(bot: Bot, chat_id: int, game: dict):
 async def cmd_guess(message: Message, bot: Bot):
     if message.from_user is None:
         return
+
+    # group-only: /guess can't be played in the bot's DM (or channels)
+    if message.chat.type not in ("group", "supergroup"):
+        await message.reply("⚠️ <b>/guess</b> can only be played in groups, not in the bot's DM.")
+        return
+
     chat_id = message.chat.id
     user_id = message.from_user.id
 
@@ -1357,7 +1363,7 @@ async def _battle_timeout(bot: Bot, chat_id: int, battle: dict, seconds: int):
 def resolve_battle(battle: dict):
     """Slot-by-slot clash: each slot compares its own stat. Win = +1, tie = +0.5 each.
     A tied total is broken by total stat points across the roster.
-    Returns (stat_messages, summary_message) - one message per stat, then the final result."""
+    Returns (stat_entries, summary) as plain text - the caller builds one bold message from them."""
     p1, p2 = battle["p1"], battle["p2"]
     r1, r2 = battle["rosters"][1], battle["rosters"][2]
 
@@ -1383,7 +1389,7 @@ def resolve_battle(battle: dict):
             score2 += 0.5
             line = f"{n1} and {n2} tied in {stat}"
             point = "Point : split (0.5 each)"
-        stat_messages.append(_bold(f"{line}\n\n{point}"))
+        stat_messages.append(f"{line}\n{point}")
 
     def fmt(x: float) -> str:
         return str(int(x)) if x == int(x) else str(x)
@@ -1400,9 +1406,9 @@ def resolve_battle(battle: dict):
     else:
         verdict = "It's a draw — both rosters are perfectly matched."
 
-    summary = _bold(
-        "<b>BATTLE RESULT</b>\n━━━━━━━━━━━━━━━━━━━\n\n"
-        + "\n".join(lines) + "\n\n" + verdict
+    summary = (
+        "BATTLE RESULT\n━━━━━━━━━━━━━━━━━━━\n"
+        + "\n".join(lines) + "\n" + verdict
     )
     return stat_messages, summary
 
@@ -1838,14 +1844,25 @@ async def dbattle_ready(callback: CallbackQuery, bot: Bot):
 
     stat_messages, summary = resolve_battle(battle)
 
-    # The battle message turns into the clash header, then each stat is its own message
+    # Everything happens on the ONE battle message: each stat result is added to it,
+    # then the final result. A new message is only sent if the battle message can't be edited.
     header = _bold("<b>LOOKISM ROSTER WAR</b>\n━━━━━━━━━━━━━━━━━━━\n\nBoth rosters are ready — the clash begins!")
-    if not await _refresh_board(bot, battle, keyboard=False, text=header):
-        await bot.send_message(chat_id, header)  # only if the battle message can't be edited
+    board_ok = await _refresh_board(bot, battle, keyboard=False, text=header)
+    if not board_ok:
+        await bot.send_message(chat_id, header)
 
-    for msg in stat_messages:
+    async def _show(text: str):
+        nonlocal board_ok
+        if board_ok:
+            board_ok = await _refresh_board(bot, battle, keyboard=False, text=text)
+        if not board_ok:
+            await bot.send_message(chat_id, text)
+
+    shown = []
+    for entry in stat_messages:
         await asyncio.sleep(1.5)
-        await bot.send_message(chat_id, msg)
+        shown.append(entry)
+        await _show(_bold("\n\n".join(shown)))
 
     await asyncio.sleep(1.5)
-    await bot.send_message(chat_id, summary)
+    await _show(_bold("\n\n".join(shown + [summary])))
